@@ -44,6 +44,11 @@ import { AgentMessage, needsInputResponse } from "@/components/chat/message";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
+  appendUniqueStreamEvent,
+  mergeStreamEventLogs,
+  sanitizeEventsForReducer,
+} from "@/lib/chat/event-merge";
+import {
   extractContinuationTokenFromEvents,
   extractSessionIdFromEvents,
   isChatTurnSettledEvent,
@@ -54,8 +59,21 @@ import {
   findLatestSandboxContainerName,
   findSandboxContainerNameFromEvents,
 } from "@/lib/chat/sandbox";
+import { extractTurnDetailsMap } from "@/lib/chat/safe-links";
 import { SandboxTelemetryBadge } from "@/components/chat/sandbox-telemetry-badge";
-import { TaskProgressIndicator } from "@/components/chat/task-progress";
+import {
+  TaskProgressIndicator,
+  type PlannedStepInput,
+} from "@/components/chat/task-progress";
+import {
+  buildCanvasClientContext,
+  extractCanvasArtifactCard,
+  type CanvasClientContextPayload,
+} from "@/lib/canvas/types";
+import {
+  buildTemplateClientContext,
+  type TemplateExecutionMetadata,
+} from "@/lib/templates/execution";
 import type { ActiveChat, SetupStatus, Viewer } from "@/lib/chat/types";
 import { cn } from "@/lib/utils";
 
@@ -78,7 +96,11 @@ export type DraftHandlers = {
 
 export type AgentChatController = {
   readonly reset: () => void;
-  readonly sendMessage: (text: string, draftHandlers: DraftHandlers) => Promise<void>;
+  readonly sendMessage: (
+    text: string,
+    draftHandlers: DraftHandlers,
+    options?: { readonly templateMeta?: TemplateExecutionMetadata },
+  ) => Promise<void>;
   readonly stop: () => void;
 };
 
@@ -87,12 +109,16 @@ export type AgentChatControllerStatus = {
   readonly isBusy: boolean;
   readonly isDisabled: boolean;
   readonly isEmpty: boolean;
+  readonly isFinalizing?: boolean;
+  readonly isWaitingForInput?: boolean;
 };
 
 const IDLE_CONTROLLER_STATUS: AgentChatControllerStatus = {
   isBusy: false,
   isDisabled: false,
   isEmpty: true,
+  isFinalizing: false,
+  isWaitingForInput: false,
 };
 
 const EVE_CREATE_SESSION_PATH = "/eve/v1/session";
@@ -100,6 +126,7 @@ const EVE_SESSION_ID_HEADER = "x-eve-session-id";
 const STREAM_OPEN_RETRYABLE_STATUS = new Set([404, 409, 425, 500, 502, 503, 504]);
 const STREAM_DISCONNECT_RECONNECT_ATTEMPTS = 3;
 const STREAM_IDLE_TIMEOUT_MS = 120_000;
+const POST_TURN_WAITING_TIMEOUT_MS = 3_000;
 const STREAM_RECONNECT_DELAY_MS = 350;
 const THINKING_EXIT_DURATION_MS = 180;
 // Live streaming can produce hundreds of deltas per turn; persisting each one
@@ -155,7 +182,7 @@ function createPersistedClientSession({
       const resolvedSessionId =
         session.sessionId || activeChatSession?.sessionId || sessionIdFromEvents;
       const resolvedContinuationToken =
-        session.continuationToken || tokenFromEvents || activeChatSession?.continuationToken;
+        tokenFromEvents || session.continuationToken || activeChatSession?.continuationToken;
 
       const previousSession = {
         ...session,
@@ -267,32 +294,56 @@ async function postSessionTurn(
     throw new Error("Session is not ready to accept input response.");
   }
 
-  const response = await fetch(
-    session.sessionId
-      ? `/eve/v1/session/${encodeURIComponent(session.sessionId)}`
-      : EVE_CREATE_SESSION_PATH,
-    {
-      body: JSON.stringify(body),
-      headers: {
-        "content-type": "application/json",
-        ...input.headers,
-      },
+  const url = session.sessionId
+    ? `/eve/v1/session/${encodeURIComponent(session.sessionId)}`
+    : EVE_CREATE_SESSION_PATH;
+  const serializedBody = JSON.stringify(body);
+  const requestHeaders = {
+    "content-type": "application/json",
+    ...input.headers,
+  };
+  let response: Response | undefined;
+  let errorText = "";
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    response = await fetch(url, {
+      body: serializedBody,
+      headers: requestHeaders,
       method: "POST",
       signal: input.signal ?? null,
-    },
-  );
+    });
 
-  if (!response.ok) {
-    throw new Error(await readResponseError(response));
+    if (response.ok) {
+      break;
+    }
+
+    errorText = await response.text();
+    const isRetryableTargetNotFound =
+      response.status === 500 && /target session was not found/i.test(errorText);
+
+    if (!isRetryableTargetNotFound || attempt === 2) {
+      throw new Error(formatResponseError(response.status, errorText));
+    }
+
+    await sleep(200);
   }
 
-  const payload = await response.json() as {
+  if (!response) {
+    throw new Error("Failed to send message.");
+  }
+
+  if (response.status === 204) {
+    throw new Error("Message was dropped by the server without creating a turn.");
+  }
+
+  const payload = (await response.json()) as {
     readonly continuationToken?: unknown;
     readonly sessionId?: unknown;
   };
   const sessionId =
     (typeof payload.sessionId === "string" ? payload.sessionId : undefined) ??
-    response.headers.get(EVE_SESSION_ID_HEADER)?.trim();
+    response.headers.get(EVE_SESSION_ID_HEADER)?.trim() ??
+    session.sessionId;
 
   if (!sessionId) {
     throw new Error("Message route did not return a session id.");
@@ -405,21 +456,36 @@ async function* streamSessionEvents({
   const events: HandleMessageStreamEvent[] = [];
   let nextIndex = startIndex;
   let disconnectReconnectsRemaining = STREAM_DISCONNECT_RECONNECT_ATTEMPTS;
+  let emptyReconnects = 0;
+  let sawTurnCompleted = false;
   let lastProgressAt = Date.now();
 
   try {
     for (;;) {
       let disconnected = false;
       let foundBoundary = false;
+      let deliveredEvent = false;
       const body = await openStreamBody({ sessionId, signal, startIndex: nextIndex });
 
       try {
-        for await (const event of readNdjsonStream(body)) {
+        for await (const event of readNdjsonStream(body, () =>
+          sawTurnCompleted ? POST_TURN_WAITING_TIMEOUT_MS : undefined,
+        )) {
           events.push(event);
           nextIndex += 1;
+          deliveredEvent = true;
+          emptyReconnects = 0;
           lastProgressAt = Date.now();
           disconnectReconnectsRemaining = STREAM_DISCONNECT_RECONNECT_ATTEMPTS;
           yield event;
+
+          if (
+            event.type === "turn.completed" ||
+            event.type === "turn.failed" ||
+            event.type === "turn.cancelled"
+          ) {
+            sawTurnCompleted = true;
+          }
 
           const isStaleLeadingWaiting =
             ignoreLeadingWaiting &&
@@ -443,7 +509,7 @@ async function* streamSessionEvents({
         disconnected = true;
       }
 
-      if (foundBoundary || signal?.aborted) {
+      if (foundBoundary || sawTurnCompleted || signal?.aborted) {
         return;
       }
 
@@ -457,6 +523,11 @@ async function* streamSessionEvents({
         }
 
         disconnectReconnectsRemaining -= 1;
+      } else if (!deliveredEvent) {
+        emptyReconnects += 1;
+        if (emptyReconnects >= STREAM_DISCONNECT_RECONNECT_ATTEMPTS) {
+          return;
+        }
       }
 
       await sleep(STREAM_RECONNECT_DELAY_MS);
@@ -508,14 +579,43 @@ async function openStreamBody({
   throw new Error(formatResponseError(status, body));
 }
 
-async function* readNdjsonStream(body: ReadableStream<Uint8Array>) {
+async function* readNdjsonStream(
+  body: ReadableStream<Uint8Array>,
+  getReadTimeoutMs?: () => number | undefined,
+) {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
 
   try {
     for (;;) {
-      const { done, value } = await reader.read();
+      const timeoutMs = getReadTimeoutMs?.();
+      let readResult: ReadableStreamReadResult<Uint8Array>;
+
+      if (timeoutMs !== undefined) {
+        let timeoutId: ReturnType<typeof setTimeout> | undefined;
+        const outcome = await Promise.race([
+          reader.read().then((result) => ({ kind: "read" as const, result })),
+          new Promise<{ kind: "timeout" }>((resolve) => {
+            timeoutId = setTimeout(() => resolve({ kind: "timeout" }), timeoutMs);
+          }),
+        ]);
+
+        if (timeoutId !== undefined) {
+          clearTimeout(timeoutId);
+        }
+
+        if (outcome.kind === "timeout") {
+          await reader.cancel().catch(() => {});
+          break;
+        }
+
+        readResult = outcome.result;
+      } else {
+        readResult = await reader.read();
+      }
+
+      const { done, value } = readResult;
 
       if (done) {
         buffer += decoder.decode();
@@ -604,7 +704,7 @@ function reduceEventsToMessageData(
   const reducer = defaultMessageReducer();
   let data = reducer.initial();
 
-  for (const event of events) {
+  for (const event of sanitizeEventsForReducer(events)) {
     data = reducer.reduce(data, event);
   }
 
@@ -799,17 +899,39 @@ async function sleep(ms: number) {
 
 export function AgentChatSession({
   activeChat,
+  canvasContext,
   chatId,
   emptyComposer,
+  headerActions,
   onActiveChatUpdated,
+  onCanvasArtifactEvent,
+  onOpenArtifact,
+  onOpenScreenshotInBrowser,
+  onOpenScreenshotInMedia,
+  onPromoteTableToSheet,
+  onPromoteToDocument,
   onPendingUserMessageSettled,
   onControllerChange,
   pendingUserMessage,
 }: {
   readonly activeChat: ActiveChat | null;
+  readonly canvasContext?: CanvasClientContextPayload | null;
   readonly chatId?: string | null;
   readonly emptyComposer?: ReactNode;
+  readonly headerActions?: ReactNode;
   readonly onActiveChatUpdated?: (activeChat: ActiveChat) => void;
+  readonly onCanvasArtifactEvent?: (artifactId: string) => void;
+  readonly onOpenArtifact?: (artifactId: string) => void;
+  readonly onOpenScreenshotInBrowser?: (input: {
+    readonly sandboxId: string;
+    readonly dataUrl: string;
+  }) => void;
+  readonly onOpenScreenshotInMedia?: (input: {
+    readonly sandboxId: string;
+    readonly dataUrl: string;
+  }) => void;
+  readonly onPromoteTableToSheet?: (markdown: string) => void;
+  readonly onPromoteToDocument?: (markdown: string) => void;
   readonly onPendingUserMessageSettled?: (message?: string) => void;
   readonly onControllerChange: (
     controller: AgentChatController | null,
@@ -841,6 +963,8 @@ export function AgentChatSession({
   const [polledSandboxContainerName, setPolledSandboxContainerName] = useState<string | null>(
     null,
   );
+  const [activeTemplateMeta, setActiveTemplateMeta] =
+    useState<TemplateExecutionMetadata | null>(null);
   const {
     clearMessage: clearLocalPendingUserMessage,
     message: localPendingUserMessage,
@@ -864,6 +988,8 @@ export function AgentChatSession({
   const eventFlushTimeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const lastLiveStreamProgressAtRef = useRef<number | null>(null);
   const localEventsRef = useRef<HandleMessageStreamEvent[]>([]);
+  const sendGenerationRef = useRef(0);
+  const lastSendErrorRef = useRef<Error | null>(null);
   const onSessionStartedRef = useRef<(session: SessionState) => Promise<void> | void>(
     () => {},
   );
@@ -895,14 +1021,32 @@ export function AgentChatSession({
 
   const persistSnapshot = useCallback(
     async (snapshot: AgentSnapshot) => {
+      const generation = sendGenerationRef.current;
       const chatId = activeChatIdRef.current;
 
       if (!viewer || !chatId) {
-        stopFinalizingTurn();
+        if (sendGenerationRef.current === generation) {
+          stopFinalizingTurn();
+        }
         return;
       }
 
-      setClientError(null);
+      if (snapshot.error) {
+        if (sendGenerationRef.current === generation) {
+          clearLocalPendingUserMessage();
+        }
+        onPendingUserMessageSettled?.();
+        void clearChatPendingMessageAction(chatId);
+
+        if (streamEventsRef.current.length === 0) {
+          if (sendGenerationRef.current === generation) {
+            finishFinalizingTurn();
+          }
+          return;
+        }
+      } else {
+        setClientError(null);
+      }
 
       try {
         if (
@@ -911,10 +1055,17 @@ export function AgentChatSession({
             persistedSessionRef.current?.state,
           )
         ) {
-          stopFinalizingTurn();
+          if (sendGenerationRef.current === generation) {
+            stopFinalizingTurn();
+          }
           return;
         }
 
+        const sessionNamespace =
+          snapshot.session.sessionId ?? persistedSessionRef.current?.state.sessionId;
+        const normalizedSnapshotEvents = snapshot.events.map((event) =>
+          namespaceStreamEvent(event, sessionNamespace),
+        );
         const snapshotEvents =
           streamEventsRef.current.length > 0
             ? mergeStreamEventLogs(
@@ -922,7 +1073,7 @@ export function AgentChatSession({
                 streamEventsRef.current,
               )
             : preserveKnownInitialEvents(
-                snapshot.events,
+                normalizedSnapshotEvents,
                 knownInitialEventsRef.current,
               );
         const events = mergeLocalEvents(snapshotEvents, localEventsRef.current);
@@ -931,6 +1082,12 @@ export function AgentChatSession({
           snapshot.session,
           localEventsRef.current,
         );
+
+        if (eventFlushTimeoutRef.current !== undefined) {
+          clearTimeout(eventFlushTimeoutRef.current);
+          eventFlushTimeoutRef.current = undefined;
+        }
+        pendingEventBatchRef.current = [];
 
         await postChatSnapshot(chatId, events, session);
 
@@ -944,6 +1101,11 @@ export function AgentChatSession({
           });
         }
 
+        if (sendGenerationRef.current !== generation) {
+          return;
+        }
+
+        clearLocalPendingUserMessage();
         eventIndexRef.current = events.length;
         knownInitialEventsRef.current = events;
         streamEventsRef.current = [];
@@ -977,12 +1139,17 @@ export function AgentChatSession({
         onPendingUserMessageSettled?.();
 
       } catch (error) {
-        setClientError(error instanceof Error ? error.message : "Failed to save chat.");
+        if (sendGenerationRef.current === generation && !snapshot.error) {
+          setClientError(error instanceof Error ? error.message : "Failed to save chat.");
+        }
       } finally {
-        finishFinalizingTurn();
+        if (sendGenerationRef.current === generation) {
+          finishFinalizingTurn();
+        }
       }
     },
     [
+      clearLocalPendingUserMessage,
       finishFinalizingTurn,
       onActiveChatUpdated,
       onPendingUserMessageSettled,
@@ -1038,17 +1205,32 @@ export function AgentChatSession({
         setStreamEvents(nextStreamEvents);
       }
 
-      if (
-        displayEvent.type === "authorization.required" ||
-        displayEvent.type === "turn.failed" ||
-        displayEvent.type === "session.failed" ||
-        displayEvent.type === "turn.completed"
-      ) {
-        stopFinalizingTurn();
-      }
-
       if (displayEvent.type === "turn.failed" || displayEvent.type === "session.failed") {
         setResumeFailed(true);
+      }
+
+      if (
+        displayEvent.type === "action.result" &&
+        "data" in displayEvent &&
+        displayEvent.data &&
+        typeof displayEvent.data === "object" &&
+        "result" in displayEvent.data &&
+        displayEvent.data.result &&
+        typeof displayEvent.data.result === "object"
+      ) {
+        const resultObj = displayEvent.data.result as {
+          readonly toolName?: unknown;
+          readonly output?: unknown;
+        };
+        if (
+          resultObj.toolName === "canvas_create_artifact" ||
+          resultObj.toolName === "canvas_update_artifact"
+        ) {
+          const card = extractCanvasArtifactCard(resultObj.output);
+          if (card) {
+            onCanvasArtifactEvent?.(card.artifactId);
+          }
+        }
       }
 
       const chatId = activeChatIdRef.current;
@@ -1077,7 +1259,7 @@ export function AgentChatSession({
         }, EVENT_FLUSH_DEBOUNCE_MS);
       }
     },
-    [flushPendingChatEvents, stopFinalizingTurn, viewer],
+    [flushPendingChatEvents, onCanvasArtifactEvent, viewer],
   );
 
   const persistSessionState = useCallback(
@@ -1107,6 +1289,9 @@ export function AgentChatSession({
   const agent = useEveAgent({
     initialEvents: activeChat?.events ?? [],
     session: persistedSessionRef.current,
+    onError: (error) => {
+      lastSendErrorRef.current = error;
+    },
     onEvent: persistStreamEvent,
     onFinish: (snapshot) => {
       void persistSnapshot(snapshot);
@@ -1115,7 +1300,7 @@ export function AgentChatSession({
 
   const hasResumeOverlay = isResuming || (resumedEvents.length > 0 && streamEvents.length === 0);
   const resumedEventLog = useMemo(
-    () => [...(activeChat?.events ?? []), ...resumedEvents],
+    () => mergeStreamEventLogs(activeChat?.events ?? [], resumedEvents),
     [activeChat?.events, resumedEvents],
   );
   const agentEventLog = useMemo(
@@ -1129,6 +1314,10 @@ export function AgentChatSession({
   );
   const displayData = useMemo(() => reduceEventsToMessageData(displayEvents), [displayEvents]);
   const displayMessages = displayData.messages;
+  const turnDetailsByTurnId = useMemo(
+    () => extractTurnDetailsMap(displayEvents),
+    [displayEvents],
+  );
   const derivedSandboxContainerName = useMemo(
     () =>
       findSandboxContainerNameFromEvents(displayEvents) ??
@@ -1158,7 +1347,9 @@ export function AgentChatSession({
     hasLocalPendingUserMessage ||
     (!isWaitingForAuthorization &&
       !isWaitingForInput &&
-      (hasOpenTurn || agent.status === "submitted" || agent.status === "streaming"));
+      ((hasOpenTurn && !resumeFailed) ||
+        agent.status === "submitted" ||
+        agent.status === "streaming"));
   const isTurnBlocked = isBusy || isFinalizingTurn;
 
   useEffect(() => {
@@ -1223,8 +1414,6 @@ export function AgentChatSession({
     : null;
   const disabledReason = isWaitingForAuthorization
     ? getConnectionAuthorizationDisabledReason(pendingAuthorizations)
-    : isFinalizingTurn
-      ? "Finishing response."
     : undefined;
   const visibleMessages = appendPendingUserMessages(displayMessages, [
     pendingMessage,
@@ -1235,15 +1424,24 @@ export function AgentChatSession({
     !isTurnBlocked &&
     !isWaitingForAuthorization;
   const isChatRoute = Boolean(shellActiveChatId || chatId);
+  const awaitingNextTurn =
+    !hasOpenTurn &&
+    (Boolean(pendingMessage || localPendingMessage) || agent.status === "submitted");
   const showThinking =
     !isWaitingForAuthorization &&
     !isWaitingForInput &&
-    (Boolean(pendingMessage || localPendingMessage) || hasOpenTurn || isTurnBlocked);
+    (Boolean(pendingMessage || localPendingMessage) ||
+      hasOpenTurn ||
+      isResuming ||
+      agent.status === "submitted" ||
+      agent.status === "streaming");
   const thinkingPresence = useThinkingPresence(showThinking);
   const displayError = clientError ?? agent.error?.message ?? null;
   const toastError = displayError && dismissedError !== displayError ? displayError : null;
 
   const resetSession = useCallback(() => {
+    sendGenerationRef.current += 1;
+    lastSendErrorRef.current = null;
     agent.reset();
     setActiveChatId(null);
     activeChatIdRef.current = null;
@@ -1266,6 +1464,7 @@ export function AgentChatSession({
     setStreamEvents([]);
     setLocalEvents([]);
     setPolledSandboxContainerName(null);
+    setActiveTemplateMeta(null);
     stopFinalizingTurn();
     clearLocalPendingUserMessage();
     setIsResuming(false);
@@ -1302,10 +1501,17 @@ export function AgentChatSession({
   );
 
   const sendMessage = useCallback(
-    async (text: string, draftHandlers: DraftHandlers) => {
+    async (
+      text: string,
+      draftHandlers: DraftHandlers,
+      options?: { readonly templateMeta?: TemplateExecutionMetadata },
+    ) => {
       const message = text.trim();
 
       if (!message || isTurnBlocked || localPendingUserMessageRef.current) {
+        if (message && (isTurnBlocked || localPendingUserMessageRef.current)) {
+          draftHandlers.restoreDraft(message);
+        }
         return;
       }
 
@@ -1348,6 +1554,8 @@ export function AgentChatSession({
         return;
       }
 
+      sendGenerationRef.current += 1;
+      setActiveTemplateMeta(options?.templateMeta ?? null);
       resumedEventsRef.current = [];
       setResumedEvents([]);
       setIsResuming(false);
@@ -1394,11 +1602,29 @@ export function AgentChatSession({
       }
 
       try {
+        lastSendErrorRef.current = null;
         startFinalizingTurn();
+        const connectionContext = createConnectionClientContext(enabledConnections);
+        const contextParts: string[] = [connectionContext];
+        if (options?.templateMeta) {
+          contextParts.push(buildTemplateClientContext(options.templateMeta));
+        }
+        if (canvasContext) {
+          contextParts.push(buildCanvasClientContext(canvasContext));
+        }
+        const clientContext = contextParts.length === 1 ? connectionContext : contextParts;
         await agent.send({
-          clientContext: createConnectionClientContext(enabledConnections),
+          clientContext,
           message,
         });
+
+        // onError mutates lastSendErrorRef.current asynchronously during send().
+        const sendError = lastSendErrorRef.current as Error | null;
+        if (sendError) {
+          lastSendErrorRef.current = null;
+          void clearChatPendingMessageAction(chatId);
+          restoreAfterFailedSend(sendError.message);
+        }
       } catch (error) {
         stopFinalizingTurn();
         void clearChatPendingMessageAction(chatId);
@@ -1414,6 +1640,7 @@ export function AgentChatSession({
     },
     [
       agent,
+      canvasContext,
       clearLocalPendingUserMessage,
       disabledReason,
       enabledConnections,
@@ -1439,7 +1666,7 @@ export function AgentChatSession({
         readonly text?: string;
       }[],
     ) => {
-      if (isFinalizingTurn) {
+      if (isTurnBlocked) {
         return;
       }
 
@@ -1461,6 +1688,8 @@ export function AgentChatSession({
       }
 
       try {
+        sendGenerationRef.current += 1;
+        lastSendErrorRef.current = null;
         startFinalizingTurn();
         await agent.send({ inputResponses: responses });
       } catch (error) {
@@ -1609,6 +1838,7 @@ export function AgentChatSession({
       setStreamEvents([]);
       setLocalEvents([]);
       setPolledSandboxContainerName(null);
+      setIsResuming(false);
       stopFinalizingTurn();
       clearLocalPendingUserMessage();
       if (activeChat?.session) {
@@ -1653,6 +1883,7 @@ export function AgentChatSession({
     const shouldResumeOpenTurn = hasOpenChatTurn(existingEvents);
 
     if (!pendingMessageText && !shouldResumeOpenTurn) {
+      setIsResuming(false);
       return;
     }
 
@@ -1713,7 +1944,7 @@ export function AgentChatSession({
         }
 
         const newEvents = resumedEventsRef.current;
-        const allEvents = [...existingEvents, ...newEvents];
+        const allEvents = mergeStreamEventLogs(existingEvents, newEvents);
 
         if (!newEvents.some(isChatTurnSettledEvent)) {
           setResumeFailed(true);
@@ -1780,6 +2011,7 @@ export function AgentChatSession({
       if (!completed) {
         resumeStartedRef.current = false;
       }
+      setIsResuming(false);
       abortController.abort();
     };
   }, [
@@ -1872,7 +2104,15 @@ export function AgentChatSession({
     localEventsRef.current = nextLocalEvents;
     setLocalEvents(nextLocalEvents);
 
-    const allEvents = mergeLocalEvents(displayEvents, [waitingEvent]);
+    const sessionNamespace = persistedSessionRef.current?.state.sessionId;
+    const baseEvents =
+      agent.events.length > 0
+        ? mergeStreamEventLogs(
+            activeChat?.events ?? [],
+            agent.events.map((event) => namespaceStreamEvent(event, sessionNamespace)),
+          )
+        : displayEvents;
+    const allEvents = mergeLocalEvents(baseEvents, [waitingEvent]);
     const nextSession = advanceSessionWithLocalEvents(
       persistedSessionRef.current?.state ?? createInitialSessionState(),
       [waitingEvent],
@@ -1921,8 +2161,10 @@ export function AgentChatSession({
       {
         disabledReason,
         isBusy,
-        isDisabled: !isSetupReady || isWaitingForAuthorization || isFinalizingTurn,
+        isDisabled: !isSetupReady || isWaitingForAuthorization,
         isEmpty,
+        isFinalizing: isFinalizingTurn,
+        isWaitingForInput,
       },
     );
   }, [
@@ -1933,6 +2175,7 @@ export function AgentChatSession({
     isEmpty,
     isSetupReady,
     isWaitingForAuthorization,
+    isWaitingForInput,
     onControllerChange,
     resetSession,
     sendMessage,
@@ -1963,6 +2206,7 @@ export function AgentChatSession({
         <>
           {isChatRoute ? (
             <SessionHeader
+              actions={headerActions}
               containerName={sandboxContainerName}
               isRunning={isBusy}
             />
@@ -1972,22 +2216,76 @@ export function AgentChatSession({
           ) : (
             <ChatConversation>
               <ChatConversationContent>
-                {visibleMessages.map((message, index) => (
-                  <AgentMessage
-                    canRespond={
-                      (!isTurnBlocked || isWaitingForInput) &&
-                      !isWaitingForAuthorization &&
-                      Boolean(viewer) &&
-                      isSetupReady
-                    }
-                    isStreaming={
-                      agent.status === "streaming" && index === visibleMessages.length - 1
-                    }
-                    key={message.id}
-                    message={message}
-                    onInputResponses={handleInputResponses}
-                  />
-                ))}
+                {visibleMessages.map((message, index) => {
+                  const isLastMessage = index === visibleMessages.length - 1;
+                  const isAssistant = message.role === "assistant";
+                  const turnId =
+                    typeof message.metadata?.turnId === "string"
+                      ? message.metadata.turnId
+                      : undefined;
+                  const precedingUserText = isAssistant
+                    ? findPrecedingUserMessageText(visibleMessages, index)
+                    : null;
+                  const canRunAgain =
+                    Boolean(precedingUserText) &&
+                    !isTurnBlocked &&
+                    !isWaitingForAuthorization &&
+                    Boolean(viewer) &&
+                    isSetupReady;
+                  const showFollowUps =
+                    isLastMessage &&
+                    isAssistant &&
+                    !isBusy &&
+                    !isTurnBlocked &&
+                    !isWaitingForAuthorization &&
+                    !isWaitingForInput &&
+                    Boolean(activeTemplateMeta?.followUps.length);
+                  return (
+                    <AgentMessage
+                      canRespond={
+                        (!isTurnBlocked || isWaitingForInput) &&
+                        !isWaitingForAuthorization &&
+                        Boolean(viewer) &&
+                        isSetupReady
+                      }
+                      canRunAgain={canRunAgain}
+                      followUpSuggestions={
+                        showFollowUps ? activeTemplateMeta?.followUps : undefined
+                      }
+                      isStreaming={agent.status === "streaming" && isLastMessage}
+                      key={message.id}
+                      message={message}
+                      onInputResponses={handleInputResponses}
+                      onOpenArtifact={onOpenArtifact}
+                      onOpenScreenshotInBrowser={onOpenScreenshotInBrowser}
+                      onOpenScreenshotInMedia={onOpenScreenshotInMedia}
+                      onPromoteTableToSheet={onPromoteTableToSheet}
+                      onPromoteToDocument={onPromoteToDocument}
+                      onRunAgain={
+                        precedingUserText
+                          ? () => {
+                              void sendMessage(precedingUserText, {
+                                clearDraft: () => {},
+                                restoreDraft: () => {},
+                              });
+                            }
+                          : undefined
+                      }
+                      onSelectFollowUp={
+                        showFollowUps
+                          ? (prompt) => {
+                              void sendMessage(prompt, {
+                                clearDraft: () => {},
+                                restoreDraft: () => {},
+                              });
+                            }
+                          : undefined
+                      }
+                      sandboxContainerName={sandboxContainerName}
+                      turnDetails={turnId ? turnDetailsByTurnId.get(turnId) : undefined}
+                    />
+                  );
+                })}
                 {pendingAuthorizations.map((authorization) => (
                   <ConnectionAuthorizationPrompt
                     authorization={authorization}
@@ -2001,10 +2299,12 @@ export function AgentChatSession({
                 ) : null}
                 {thinkingPresence.shouldRender ? (
                   <ThinkingMessage
+                    awaitingNextTurn={awaitingNextTurn}
                     containerName={sandboxContainerName}
                     events={displayEvents}
                     isStreaming={isBusy}
                     isVisible={thinkingPresence.isVisible}
+                    plannedSteps={activeTemplateMeta?.plannedSteps}
                   />
                 ) : null}
               </ChatConversationContent>
@@ -2240,48 +2540,6 @@ function mergeLocalEvents(
   return merged;
 }
 
-function mergeStreamEventLogs(
-  events: readonly HandleMessageStreamEvent[],
-  streamedEvents: readonly HandleMessageStreamEvent[],
-): HandleMessageStreamEvent[] {
-  if (streamedEvents.length === 0) {
-    return events as HandleMessageStreamEvent[];
-  }
-
-  let merged: HandleMessageStreamEvent[] = [...events];
-  const seenKeys = new Set(merged.map(getStreamEventSignature));
-
-  for (const event of streamedEvents) {
-    const next = appendUniqueStreamEvent(merged, event, seenKeys);
-
-    if (next !== merged) {
-      merged = next;
-    }
-  }
-
-  return merged;
-}
-
-function appendUniqueStreamEvent(
-  events: readonly HandleMessageStreamEvent[],
-  event: HandleMessageStreamEvent,
-  seenKeys: Set<string>,
-): HandleMessageStreamEvent[] {
-  const key = getStreamEventSignature(event);
-
-  if (seenKeys.has(key)) {
-    return events as HandleMessageStreamEvent[];
-  }
-
-  seenKeys.add(key);
-
-  return [...events, event];
-}
-
-function getStreamEventSignature(event: HandleMessageStreamEvent): string {
-  return JSON.stringify(event);
-}
-
 function preserveKnownInitialEvents(
   snapshotEvents: readonly HandleMessageStreamEvent[],
   knownEvents: readonly HandleMessageStreamEvent[],
@@ -2503,15 +2761,19 @@ function useThinkingPresence(active: boolean) {
 }
 
 function ThinkingMessage({
+  awaitingNextTurn = false,
   containerName,
   events,
   isStreaming = false,
   isVisible,
+  plannedSteps,
 }: {
+  readonly awaitingNextTurn?: boolean;
   readonly containerName?: string | null;
   readonly events: readonly HandleMessageStreamEvent[];
   readonly isStreaming?: boolean;
   readonly isVisible: boolean;
+  readonly plannedSteps?: readonly PlannedStepInput[];
 }) {
   return (
     <article
@@ -2523,22 +2785,26 @@ function ThinkingMessage({
       role="status"
     >
       <TaskProgressIndicator
+        awaitingNextTurn={awaitingNextTurn}
         containerName={containerName}
         events={events}
         isStreaming={isStreaming}
+        plannedSteps={plannedSteps}
       />
     </article>
   );
 }
 
 function SessionHeader({
+  actions,
   containerName,
   isRunning = false,
 }: {
+  readonly actions?: ReactNode;
   readonly containerName: string | null;
   readonly isRunning?: boolean;
 }) {
-  if (!containerName) {
+  if (!containerName && !actions) {
     return <div className="h-12 shrink-0" />;
   }
 
@@ -2549,15 +2815,19 @@ function SessionHeader({
   // vscode:// deep link. If it doesn't open VS Code on your machine, use
   // "Dev Containers: Attach to Running Container..." from the command
   // palette instead, and paste the container name from a `docker ps`.
-  const vsCodeAttachHref = `vscode://vscode-remote/attached-container+${encodeURIComponent(containerName)}/workspace`;
+  const vsCodeAttachHref = containerName
+    ? `vscode://vscode-remote/attached-container+${encodeURIComponent(containerName)}/workspace`
+    : null;
 
   // pt-14/md:pt-8 mirrors EmptyChatBody's offset — it clears the shell's
   // absolutely-positioned top bar (share button, sidebar toggle) so this
   // button renders just below it instead of overlapping in the same corner.
   return (
     <div className="flex shrink-0 items-center justify-end gap-1.5 px-3 pt-14 pb-2 md:pt-8">
-      <SandboxTelemetryBadge containerName={containerName} isRunning={isRunning} />
-      {!containerName.startsWith("hv:") ? (
+      {containerName ? (
+        <SandboxTelemetryBadge containerName={containerName} isRunning={isRunning} />
+      ) : null}
+      {containerName && vsCodeAttachHref && !containerName.startsWith("hv:") ? (
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
@@ -2578,6 +2848,7 @@ function SessionHeader({
           </TooltipContent>
         </Tooltip>
       ) : null}
+      {actions}
     </div>
   );
 }
@@ -2749,6 +3020,19 @@ function hasLatestUserMessage(
   }
 
   return false;
+}
+
+function findPrecedingUserMessageText(
+  messages: readonly EveMessageData["messages"][number][],
+  assistantIndex: number,
+): string | null {
+  for (let i = assistantIndex - 1; i >= 0; i -= 1) {
+    const candidate = messages[i];
+    if (candidate?.role === "user") {
+      return getMessageText(candidate);
+    }
+  }
+  return null;
 }
 
 function getMessageText(message: EveMessageData["messages"][number]) {

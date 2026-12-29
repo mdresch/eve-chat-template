@@ -106,6 +106,18 @@ export function AgentChatShell({
     document.cookie = `${SIDEBAR_COOKIE_NAME}=${serializeSidebarOpen(open)}; Path=/; Max-Age=${SIDEBAR_COOKIE_MAX_AGE}; SameSite=Lax`;
   }, []);
 
+  const openSidebar = useCallback(() => {
+    if (typeof window !== "undefined" && window.matchMedia("(min-width: 768px)").matches) {
+      setDesktopSidebarOpenPersisted(true);
+    } else {
+      setMobileSidebarOpen(true);
+    }
+  }, [setDesktopSidebarOpenPersisted]);
+
+  const collapseDesktopSidebar = useCallback(() => {
+    setDesktopSidebarOpenPersisted(false);
+  }, [setDesktopSidebarOpenPersisted]);
+
   const setConnectionEnabled = useCallback(
     (connection: keyof EnabledConnections, enabled: boolean) => {
       setEnabledConnections((current) => ({
@@ -264,8 +276,12 @@ export function AgentChatShell({
   const contextValue = useMemo(
     () => ({
       activeChatId,
+      chats: history,
+      collapseDesktopSidebar,
       desktopSidebarOpen,
       enabledConnections,
+      isLoadingChats: historyLoading,
+      openSidebar,
       removeChat,
       requestSignIn,
       setActiveChatId,
@@ -277,8 +293,12 @@ export function AgentChatShell({
     }),
     [
       activeChatId,
+      collapseDesktopSidebar,
       desktopSidebarOpen,
       enabledConnections,
+      history,
+      historyLoading,
+      openSidebar,
       removeChat,
       requestSignIn,
       setConnectionEnabled,

@@ -15,13 +15,18 @@ let redisUnavailableUntil = 0;
 let cachedClient: Redis | null = null;
 
 export function getRedisEnv() {
-  const url =
-    process.env.UPSTASH_REDIS_REST_URL?.trim() ||
-    process.env.KV_REST_API_URL?.trim() ||
-    process.env.eve_UPSTASH_REDIS_REST_URL?.trim() ||
-    process.env.eve_KV_REST_API_URL?.trim() ||
-    process.env.REDIS_URL?.trim() ||
-    process.env.KV_URL?.trim();
+  const candidates = [
+    process.env.UPSTASH_REDIS_REST_URL?.trim(),
+    process.env.KV_REST_API_URL?.trim(),
+    process.env.eve_UPSTASH_REDIS_REST_URL?.trim(),
+    process.env.eve_KV_REST_API_URL?.trim(),
+    process.env.REDIS_URL?.trim(),
+    process.env.KV_URL?.trim(),
+  ];
+  const url = candidates.find(
+    (candidate): candidate is string =>
+      Boolean(candidate) && /^https?:\/\//i.test(candidate!),
+  );
 
   const token =
     process.env.UPSTASH_REDIS_REST_TOKEN?.trim() ||
@@ -30,6 +35,15 @@ export function getRedisEnv() {
     process.env.eve_KV_REST_API_TOKEN?.trim();
 
   return url && token ? { token, url } : null;
+}
+
+function isNonRetryableRedisError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return (
+    /ERR\s|WRONGPASS|Unauthorized|Forbidden|max daily request|archived|res\.map is not a function|\b(401|403|404)\b/i.test(
+      message,
+    )
+  );
 }
 
 export async function createRedisClient(
@@ -56,7 +70,12 @@ export async function createRedisClient(
 
   const maxAttempts = opts.maxAttempts ?? 3;
   const baseDelayMs = opts.baseDelayMs ?? 150;
-  const client = new Redis({ url, token, retry: { retries: 0 } });
+  const client = new Redis({
+    url,
+    token,
+    retry: { retries: 0 },
+    enableAutoPipelining: false,
+  });
 
   let lastError: unknown = null;
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
@@ -66,6 +85,14 @@ export async function createRedisClient(
       return client;
     } catch (error) {
       lastError = error;
+      if (isNonRetryableRedisError(error)) {
+        console.warn(
+          `[RedisClient] Non-retryable ping failure: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+        break;
+      }
       const delay = Math.pow(2, attempt) * baseDelayMs;
       console.warn(
         `[RedisClient] Ping failed (attempt ${attempt + 1}/${maxAttempts}): ${

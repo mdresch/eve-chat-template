@@ -11,6 +11,19 @@ import {
   uniqueIndex,
 } from "drizzle-orm/pg-core";
 import type { HandleMessageStreamEvent, SessionState } from "eve/client";
+import {
+  WORKSPACE_ARTIFACT_KINDS,
+  type WorkspaceArtifactAuthor,
+  type WorkspaceArtifactContent,
+  type WorkspaceArtifactKind,
+} from "../canvas/types";
+import {
+  TEMPLATE_VERSION_STATUS_VALUES,
+  type TemplateHintsDefinition,
+  type TemplateParameterDefinition,
+  type TemplateToolCallDefinition,
+  type TemplateVersionStatus,
+} from "../templates/types";
 
 export const user = pgTable("user", {
   id: text("id").primaryKey(),
@@ -243,3 +256,112 @@ export const hrBenefitPlan = pgTable("hr_benefit_plan", {
 export type HrEmployee = typeof hrEmployee.$inferSelect;
 export type HrPayBand = typeof hrPayBand.$inferSelect;
 export type HrBenefitPlan = typeof hrBenefitPlan.$inferSelect;
+
+export const chatTemplate = pgTable(
+  "chat_template",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    slug: text("slug").notNull(),
+    name: text("name").notNull(),
+    description: text("description"),
+    category: text("category"),
+    activeVersionId: text("active_version_id"),
+    experimentVersionId: text("experiment_version_id"),
+    experimentTrafficPct: integer("experiment_traffic_pct").notNull().default(0),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("idx_chat_template_user_slug").on(table.userId, table.slug),
+    index("idx_chat_template_user_updated").on(table.userId, table.updatedAt),
+  ],
+);
+
+export const chatTemplateVersion = pgTable(
+  "chat_template_version",
+  {
+    id: text("id").primaryKey(),
+    templateId: text("template_id")
+      .notNull()
+      .references(() => chatTemplate.id, { onDelete: "cascade" }),
+    versionNumber: integer("version_number").notNull(),
+    status: text("status", { enum: TEMPLATE_VERSION_STATUS_VALUES })
+      .notNull()
+      .default("draft"),
+    body: text("body").notNull(),
+    parametersSchema: jsonb("parameters_schema")
+      .$type<TemplateParameterDefinition[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    toolCalls: jsonb("tool_calls")
+      .$type<TemplateToolCallDefinition[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    hints: jsonb("hints").$type<TemplateHintsDefinition | null>(),
+    changelog: text("changelog"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("idx_chat_template_version_num").on(
+      table.templateId,
+      table.versionNumber,
+    ),
+    index("idx_chat_template_version_template").on(table.templateId),
+  ],
+);
+
+export type ChatTemplate = typeof chatTemplate.$inferSelect;
+export type ChatTemplateVersion = typeof chatTemplateVersion.$inferSelect;
+export { TEMPLATE_VERSION_STATUS_VALUES, type TemplateVersionStatus };
+
+export const workspaceArtifact = pgTable(
+  "workspace_artifact",
+  {
+    id: text("id").primaryKey(),
+    chatId: text("chat_id")
+      .notNull()
+      .references(() => chat.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    // Kept as text (validated in app/Zod layer) so future canvas kinds require no DB enum migration.
+    kind: text("kind").$type<WorkspaceArtifactKind>().notNull(),
+    title: text("title").notNull(),
+    activeVersionId: text("active_version_id"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (table) => [
+    index("idx_workspace_artifact_chat_updated").on(table.chatId, table.updatedAt),
+    index("idx_workspace_artifact_user_updated").on(table.userId, table.updatedAt),
+  ],
+);
+
+export const workspaceArtifactVersion = pgTable(
+  "workspace_artifact_version",
+  {
+    id: text("id").primaryKey(),
+    artifactId: text("artifact_id")
+      .notNull()
+      .references(() => workspaceArtifact.id, { onDelete: "cascade" }),
+    versionNumber: integer("version_number").notNull(),
+    author: text("author").$type<WorkspaceArtifactAuthor>().notNull().default("user"),
+    content: jsonb("content").$type<WorkspaceArtifactContent>().notNull(),
+    summary: text("summary"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("idx_workspace_artifact_version_num").on(
+      table.artifactId,
+      table.versionNumber,
+    ),
+    index("idx_workspace_artifact_version_artifact").on(table.artifactId),
+  ],
+);
+
+export type WorkspaceArtifact = typeof workspaceArtifact.$inferSelect;
+export type WorkspaceArtifactVersion = typeof workspaceArtifactVersion.$inferSelect;
+export { WORKSPACE_ARTIFACT_KINDS, type WorkspaceArtifactKind };

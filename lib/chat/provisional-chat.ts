@@ -1,10 +1,18 @@
+import type { TemplateExecutionMetadata } from "../templates/execution.ts";
+
 const PENDING_CHAT_STORAGE_MAX_AGE_MS = 10 * 60 * 1000;
 const PENDING_CHAT_STORAGE_PREFIX = "eve-chat-pending:";
 const PROVISIONAL_CHAT_ID_PREFIX = "new-";
 
+export type PendingChatEntry = {
+  readonly pendingUserMessage: string;
+  readonly templateMeta?: TemplateExecutionMetadata;
+};
+
 type StoredPendingChat = {
   readonly createdAt: number;
   readonly pendingUserMessage: string;
+  readonly templateMeta?: TemplateExecutionMetadata;
   readonly version: 1;
 };
 
@@ -20,7 +28,11 @@ export function isProvisionalChatId(chatId: string) {
   return chatId.startsWith(PROVISIONAL_CHAT_ID_PREFIX);
 }
 
-export function writePendingChatMessage(chatId: string, message: string) {
+export function writePendingChatMessage(
+  chatId: string,
+  message: string,
+  templateMeta?: TemplateExecutionMetadata,
+) {
   const pendingUserMessage = message.trim();
 
   if (!pendingUserMessage || typeof window === "undefined") {
@@ -28,13 +40,15 @@ export function writePendingChatMessage(chatId: string, message: string) {
   }
 
   try {
+    const payload: StoredPendingChat = {
+      createdAt: Date.now(),
+      pendingUserMessage,
+      ...(templateMeta ? { templateMeta } : {}),
+      version: 1,
+    };
     window.sessionStorage.setItem(
       getPendingChatStorageKey(chatId),
-      JSON.stringify({
-        createdAt: Date.now(),
-        pendingUserMessage,
-        version: 1,
-      } satisfies StoredPendingChat),
+      JSON.stringify(payload),
     );
     return true;
   } catch {
@@ -42,7 +56,7 @@ export function writePendingChatMessage(chatId: string, message: string) {
   }
 }
 
-export function readPendingChatMessage(chatId: string) {
+export function readPendingChatEntry(chatId: string): PendingChatEntry | null {
   if (typeof window === "undefined") {
     return null;
   }
@@ -68,11 +82,17 @@ export function readPendingChatMessage(chatId: string) {
       return null;
     }
 
-    return pendingUserMessage;
+    return parsed.templateMeta
+      ? { pendingUserMessage, templateMeta: parsed.templateMeta }
+      : { pendingUserMessage };
   } catch {
     window.sessionStorage.removeItem(key);
     return null;
   }
+}
+
+export function readPendingChatMessage(chatId: string) {
+  return readPendingChatEntry(chatId)?.pendingUserMessage ?? null;
 }
 
 export function clearPendingChatMessage(chatId: string) {

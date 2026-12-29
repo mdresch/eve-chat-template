@@ -4,13 +4,98 @@ import { cjk } from "@streamdown/cjk";
 import { code } from "@streamdown/code";
 import { math } from "@streamdown/math";
 import { mermaid } from "@streamdown/mermaid";
-import { memo, type ComponentProps } from "react";
+import {
+  isValidElement,
+  memo,
+  useMemo,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
+import { ChevronDownIcon, ChevronUpIcon } from "lucide-react";
 import { Streamdown } from "streamdown";
+import { isSafeExternalUrl } from "@/lib/chat/safe-links";
 import { cn } from "@/lib/utils";
 
 const streamdownPlugins = { cjk, code, math, mermaid };
+const COLLAPSE_CODE_LINE_THRESHOLD = 30;
 
-export type MarkdownProps = ComponentProps<typeof Streamdown>;
+export type MarkdownProps = ComponentProps<typeof Streamdown> & {
+  readonly isStreaming?: boolean;
+};
+
+function extractNodeText(node: ReactNode): string {
+  if (node === null || node === undefined || typeof node === "boolean") {
+    return "";
+  }
+  if (typeof node === "string" || typeof node === "number") {
+    return String(node);
+  }
+  if (Array.isArray(node)) {
+    return node.map(extractNodeText).join("");
+  }
+  if (isValidElement(node)) {
+    return extractNodeText((node.props as { children?: ReactNode }).children);
+  }
+  return "";
+}
+
+function CollapsiblePre({
+  children,
+  className,
+  isStreaming,
+  ...props
+}: ComponentProps<"pre"> & { readonly isStreaming: boolean }) {
+  const [expanded, setExpanded] = useState(false);
+  const lineCount = useMemo(() => {
+    const text = extractNodeText(children);
+    if (!text) return 0;
+    return text.replace(/\n$/, "").split("\n").length;
+  }, [children]);
+
+  const shouldCollapse = !isStreaming && lineCount > COLLAPSE_CODE_LINE_THRESHOLD;
+
+  return (
+    <div className="relative my-2">
+      <pre
+        className={cn(
+          shouldCollapse && !expanded && "max-h-56 overflow-hidden",
+          className,
+        )}
+        {...props}
+      >
+        {children}
+      </pre>
+      {shouldCollapse ? (
+        <div
+          className={cn(
+            "flex justify-center pt-1",
+            !expanded &&
+              "pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-background via-background/85 to-transparent pt-8 pb-2",
+          )}
+        >
+          <button
+            className="pointer-events-auto inline-flex items-center gap-1 rounded-full border border-border bg-card px-2.5 py-0.5 text-[11px] font-medium text-muted-foreground shadow-xs transition-colors hover:text-foreground"
+            onClick={() => setExpanded((prev) => !prev)}
+            type="button"
+          >
+            {expanded ? (
+              <>
+                <ChevronUpIcon className="size-3" />
+                Collapse
+              </>
+            ) : (
+              <>
+                <ChevronDownIcon className="size-3" />
+                Show more ({lineCount} lines)
+              </>
+            )}
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 const markdownComponents: MarkdownProps["components"] = {
   h1: ({ className, ...props }) => (
@@ -91,14 +176,51 @@ const markdownComponents: MarkdownProps["components"] = {
   strong: ({ className, ...props }) => (
     <strong className={cn("font-medium text-foreground", className)} {...props} />
   ),
-  a: ({ className, ...props }) => (
-    <a
+  a: ({ className, href, children, ...props }) => {
+    if (!isSafeExternalUrl(href)) {
+      return (
+        <span
+          className={cn(
+            "font-medium text-muted-foreground underline decoration-dotted underline-offset-4",
+            className,
+          )}
+          title="Blocked unsafe link scheme"
+        >
+          {children}
+        </span>
+      );
+    }
+
+    return (
+      <a
+        className={cn(
+          "font-medium text-foreground underline decoration-border underline-offset-4 transition-colors hover:decoration-foreground",
+          className,
+        )}
+        href={href}
+        rel="noreferrer"
+        target="_blank"
+        {...props}
+      >
+        {children}
+      </a>
+    );
+  },
+  details: ({ className, ...props }) => (
+    <details
       className={cn(
-        "font-medium text-foreground underline decoration-border underline-offset-4 transition-colors hover:decoration-foreground",
+        "mx-3 my-3 rounded-lg border border-border/70 bg-muted/20 px-3 py-2 text-[15px] leading-6 text-foreground open:bg-muted/15",
         className,
       )}
-      rel="noreferrer"
-      target="_blank"
+      {...props}
+    />
+  ),
+  summary: ({ className, ...props }) => (
+    <summary
+      className={cn(
+        "cursor-pointer select-none font-medium text-foreground/90 transition-colors hover:text-foreground",
+        className,
+      )}
       {...props}
     />
   ),
@@ -113,14 +235,28 @@ const markdownComponents: MarkdownProps["components"] = {
   ),
 };
 
-export const Markdown = memo(function Markdown({ className, ...props }: MarkdownProps) {
+export const Markdown = memo(function Markdown({
+  className,
+  components: customComponents,
+  isStreaming = false,
+  ...props
+}: MarkdownProps) {
+  const mergedComponents = useMemo<MarkdownProps["components"]>(
+    () => ({
+      ...markdownComponents,
+      pre: (preProps) => <CollapsiblePre isStreaming={isStreaming} {...preProps} />,
+      ...customComponents,
+    }),
+    [customComponents, isStreaming],
+  );
+
   return (
     <Streamdown
       className={cn(
         "min-w-0 text-[15px] leading-6 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
         className,
       )}
-      components={markdownComponents}
+      components={mergedComponents}
       plugins={streamdownPlugins}
       {...props}
     />

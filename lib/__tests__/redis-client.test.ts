@@ -58,6 +58,22 @@ describe("lib/redis-client", () => {
       });
     });
 
+    test("ignores non-HTTP rediss:// URLs when no REST URL is set", () => {
+      delete process.env.UPSTASH_REDIS_REST_URL;
+      delete process.env.UPSTASH_REDIS_REST_TOKEN;
+      delete process.env.KV_REST_API_URL;
+      delete process.env.KV_REST_API_TOKEN;
+      delete process.env.eve_UPSTASH_REDIS_REST_URL;
+      delete process.env.eve_UPSTASH_REDIS_REST_TOKEN;
+      delete process.env.eve_KV_REST_API_URL;
+      delete process.env.eve_KV_REST_API_TOKEN;
+      process.env.REDIS_URL = "rediss://default:secret@example.upstash.io:6379";
+      process.env.KV_REST_API_TOKEN = "kv-token";
+
+      const env = getRedisEnv();
+      assert.equal(env, null);
+    });
+
     test("returns null when configuration is missing", () => {
       delete process.env.UPSTASH_REDIS_REST_URL;
       delete process.env.UPSTASH_REDIS_REST_TOKEN;

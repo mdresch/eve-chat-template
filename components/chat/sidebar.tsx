@@ -4,12 +4,14 @@ import {
   ArrowRightIcon,
   ContainerIcon,
   EllipsisIcon,
+  LayoutTemplateIcon,
   PanelLeftIcon,
   PlusIcon,
   Trash2Icon,
 } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useRef } from "react";
+import { usePathname } from "next/navigation";
+import { Suspense, useEffect, useRef } from "react";
 import {
   AuthDisplayLoggedIn,
   AuthDisplayLoggedOut,
@@ -62,7 +64,6 @@ export function ChatSidebar({
   readonly viewer: Viewer | null;
 }) {
   const authDisabled = !setupStatus.appReady;
-  const newSessionActive = activeChatId === null;
   const sentinelRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -119,20 +120,22 @@ export function ChatSidebar({
             </Button>
           ) : null}
         </div>
-        <button
-          className={cn(
-            "flex h-8 items-center gap-2 rounded-md px-2 text-left text-sm transition-colors",
-            newSessionActive ? activeRowClass : inactiveRowClass,
-          )}
-          onClick={() => {
-            onNewChat();
-            onNavigate?.(null);
-          }}
-          type="button"
+        <Suspense
+          fallback={
+            <SidebarNavLinksView
+              activeChatId={activeChatId}
+              onNavigate={onNavigate}
+              onNewChat={onNewChat}
+              pathname={null}
+            />
+          }
         >
-          <PlusIcon className="size-4" />
-          New session
-        </button>
+          <SidebarNavLinks
+            activeChatId={activeChatId}
+            onNavigate={onNavigate}
+            onNewChat={onNewChat}
+          />
+        </Suspense>
       </div>
 
       <div className="flex-1 overflow-y-auto px-2 py-2">
@@ -298,6 +301,72 @@ function ChatStatusDot({ status }: { readonly status: ChatListItem["status"] }) 
         )}
       />
       <span className="sr-only">{label}</span>
+    </>
+  );
+}
+
+function SidebarNavLinks({
+  activeChatId,
+  onNavigate,
+  onNewChat,
+}: {
+  readonly activeChatId: string | null;
+  readonly onNavigate?: (chatId?: string | null) => void;
+  readonly onNewChat: () => void;
+}) {
+  const pathname = usePathname();
+  return (
+    <SidebarNavLinksView
+      activeChatId={activeChatId}
+      onNavigate={onNavigate}
+      onNewChat={onNewChat}
+      pathname={pathname}
+    />
+  );
+}
+
+function SidebarNavLinksView({
+  activeChatId,
+  onNavigate,
+  onNewChat,
+  pathname,
+}: {
+  readonly activeChatId: string | null;
+  readonly onNavigate?: (chatId?: string | null) => void;
+  readonly onNewChat: () => void;
+  readonly pathname: string | null;
+}) {
+  const templatesActive = pathname === "/templates";
+  const newSessionActive =
+    activeChatId === null && pathname !== "/templates" && pathname !== "/settings";
+
+  return (
+    <>
+      <button
+        className={cn(
+          "flex h-8 items-center gap-2 rounded-md px-2 text-left text-sm transition-colors",
+          newSessionActive ? activeRowClass : inactiveRowClass,
+        )}
+        onClick={() => {
+          onNewChat();
+          onNavigate?.(null);
+        }}
+        type="button"
+      >
+        <PlusIcon className="size-4" />
+        New session
+      </button>
+      <Link
+        className={cn(
+          "flex h-8 items-center gap-2 rounded-md px-2 text-left text-sm transition-colors",
+          templatesActive ? activeRowClass : inactiveRowClass,
+        )}
+        href="/templates"
+        onClick={() => onNavigate?.(null)}
+      >
+        <LayoutTemplateIcon className="size-4" />
+        Templates
+      </Link>
     </>
   );
 }

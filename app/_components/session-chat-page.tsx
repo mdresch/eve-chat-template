@@ -1,7 +1,26 @@
 "use client";
 
-import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { PanelRightIcon, SparklesIcon, XIcon } from "lucide-react";
+import { useRouter, useSearchParams } from "next/navigation";
+import {
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react";
+import {
+  checkpointArtifactAction,
+  createArtifactAction,
+  deleteArtifactAction,
+  renameArtifactAction,
+  restoreArtifactVersionAction,
+  saveWorkingArtifactAction,
+} from "@/app/actions/artifacts";
 import { createChatAction } from "@/app/actions/chat";
 import {
   AgentChatSession,
@@ -15,21 +34,89 @@ import {
   type ChatRouteSyncDetail,
 } from "@/app/_components/agent-chat-events";
 import { useChatShell } from "@/app/_components/chat-shell-context";
-import { ChatComposer } from "@/components/chat/composer";
+import { CanvasHost, type CanvasSaveState } from "@/components/canvas/canvas-host";
+import {
+  CANVAS_KIND_REGISTRY,
+  type CanvasCrossArtifactAction,
+} from "@/components/canvas/registry";
+import { ChatComposer, type ChatComposerHandle } from "@/components/chat/composer";
 import { PromptQueueBadge } from "@/components/chat/prompt-queue-badge";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  appendBrowserClipToDocument,
+  buildBrowserClipMarkdown,
+  buildDocumentFromSlidesContent,
+  buildMediaItemFromBrowserContent,
+  buildSlideFromBrowserContent,
+  formatSelectionChipLabel,
+} from "@/lib/canvas/artifact-diff";
+import { deriveDocumentTitleFromMarkdown } from "@/lib/canvas/document-markdown";
+import {
+  extractMarkdownTableToSheet,
+  hasMarkdownTable,
+} from "@/lib/canvas/markdown-table";
+import {
+  applyMediaPatches,
+  buildMediaCitationMarkdown,
+  isSafeMediaSrc,
+} from "@/lib/canvas/media-schema";
+import {
+  type CanvasClientContextPayload,
+  type CanvasSelectionContext,
+  type DocumentCanvasContent,
+  type MediaCanvasContent,
+  type SlidesCanvasContent,
+  type WorkspaceArtifactContent,
+  type WorkspaceArtifactKind,
+  type WorkspaceArtifactWithVersionsDto,
+} from "@/lib/canvas/types";
 import {
   clearPendingChatMessage,
   isProvisionalChatId,
-  readPendingChatMessage,
+  readPendingChatEntry,
   writePendingChatMessage,
 } from "@/lib/chat/provisional-chat";
+import { buildTemplateContext } from "@/lib/templates/context";
+import type { TemplateExecutionMetadata } from "@/lib/templates/execution";
 import type { ActiveChat, SetupStatus } from "@/lib/chat/types";
+import { cn } from "@/lib/utils";
+
+const CANVAS_WIDTH_STORAGE_KEY = "eve-canvas-width-pct";
+const DEFAULT_CANVAS_WIDTH_PCT = 50;
+const MIN_CANVAS_WIDTH_PCT = 35;
+const MAX_CANVAS_WIDTH_PCT = 65;
+const AUTOSAVE_DEBOUNCE_MS = 800;
 
 const IDLE_CONTROLLER_STATUS: AgentChatControllerStatus = {
   isBusy: false,
   isDisabled: false,
   isEmpty: true,
+  isFinalizing: false,
+  isWaitingForInput: false,
 };
+
+function clampCanvasWidth(pct: number): number {
+  if (!Number.isFinite(pct)) return DEFAULT_CANVAS_WIDTH_PCT;
+  return Math.min(MAX_CANVAS_WIDTH_PCT, Math.max(MIN_CANVAS_WIDTH_PCT, pct));
+}
+
+function ArtifactQuerySync({
+  onArtifactParam,
+}: {
+  readonly onArtifactParam: (artifactId: string) => void;
+}) {
+  const searchParams = useSearchParams();
+  const artifactParam = searchParams.get("artifact")?.trim() ?? "";
+
+  useEffect(() => {
+    if (artifactParam) {
+      onArtifactParam(artifactParam);
+    }
+  }, [artifactParam, onArtifactParam]);
+
+  return null;
+}
 
 export function SessionChatPage({
   chatId,
@@ -38,22 +125,57 @@ export function SessionChatPage({
   readonly chatId: string;
   readonly children: ReactNode;
 }) {
-  const { setActiveChatId, setupStatus, touchChat, viewer } = useChatShell();
+  const {
+    collapseDesktopSidebar,
+    enabledConnections,
+    setActiveChatId,
+    setupStatus,
+    touchChat,
+    viewer,
+  } = useChatShell();
   const [activeChat, setActiveChat] = useState<ActiveChat | null>(null);
   const [draft, setDraft] = useState("");
   const [controllerReady, setControllerReady] = useState(false);
   const [controllerStatus, setControllerStatus] = useState(IDLE_CONTROLLER_STATUS);
   const [pendingUserMessage, setPendingUserMessage] = useState<string | null>(null);
+  const [pendingTemplateMeta, setPendingTemplateMeta] = useState<
+    TemplateExecutionMetadata | undefined
+  >(undefined);
   const [promptQueue, setPromptQueue] = useState<string[]>([]);
+  const [isDispatchingQueue, setIsDispatchingQueue] = useState(false);
   const [clientError, setClientError] = useState<string | null>(null);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
+
+  // Canvas state
+  const [artifacts, setArtifacts] = useState<WorkspaceArtifactWithVersionsDto[]>([]);
+  const [canvasOpen, setCanvasOpen] = useState(false);
+  const [canvasExpanded, setCanvasExpanded] = useState(false);
+  const [activeArtifactId, setActiveArtifactId] = useState<string | null>(null);
+  const [mobilePane, setMobilePane] = useState<"chat" | "canvas">("chat");
+  const [canvasWidthPct, setCanvasWidthPct] = useState(DEFAULT_CANVAS_WIDTH_PCT);
+  const [canvasSaveState, setCanvasSaveState] = useState<CanvasSaveState>("idle");
+  const [canvasSelection, setCanvasSelection] = useState<
+    CanvasSelectionContext | undefined
+  >(undefined);
+  const [deepLinkArtifactId, setDeepLinkArtifactId] = useState<string | null>(null);
+  const handledDeepLinkRef = useRef<string | null>(null);
+
   const controllerRef = useRef<AgentChatController | null>(null);
+  const composerRef = useRef<ChatComposerHandle>(null);
+  const splitContainerRef = useRef<HTMLDivElement>(null);
+  const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingSaveRef = useRef<{
+    artifactId: string;
+    content: WorkspaceArtifactContent;
+    summary?: string;
+  } | null>(null);
   const currentChatIdRef = useRef(chatId);
   const pendingConsumedRef = useRef(false);
   const isDispatchingRef = useRef(false);
   const provisionalCreateStartedRef = useRef(new Set<string>());
   const settledPendingMessagesRef = useRef(new Set<string>());
   const isProvisionalChat = isProvisionalChatId(chatId);
+  const viewerId = viewer?.id ?? null;
   const router = useRouter();
   const toastError = clientError && dismissedError !== clientError ? clientError : null;
   const isLoadingChat = !activeChat;
@@ -63,23 +185,126 @@ export function SessionChatPage({
   }, [chatId]);
 
   useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(CANVAS_WIDTH_STORAGE_KEY);
+      if (saved) {
+        setCanvasWidthPct(clampCanvasWidth(Number(saved)));
+      }
+    } catch {}
+  }, []);
+
+  useEffect(() => {
     controllerRef.current = null;
     setControllerReady(false);
     setControllerStatus(IDLE_CONTROLLER_STATUS);
     setActiveChat(null);
     setDraft("");
     setPendingUserMessage(null);
+    setPendingTemplateMeta(undefined);
     setPromptQueue([]);
+    setIsDispatchingQueue(false);
+    setArtifacts([]);
+    setActiveArtifactId(null);
+    setCanvasOpen(false);
+    setCanvasExpanded(false);
+    setMobilePane("chat");
+    setCanvasSaveState("idle");
+    setCanvasSelection(undefined);
+    setDeepLinkArtifactId(null);
+    handledDeepLinkRef.current = null;
+    pendingSaveRef.current = null;
+    if (autosaveTimerRef.current) {
+      clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
     pendingConsumedRef.current = false;
     isDispatchingRef.current = false;
     settledPendingMessagesRef.current = new Set();
   }, [chatId]);
 
-  useEffect(() => {
-    const restoredPendingMessage = readPendingChatMessage(chatId);
+  const fetchArtifacts = useCallback(
+    async (options?: { readonly openArtifactId?: string; readonly signal?: AbortSignal }) => {
+      if (!viewerId || !setupStatus.appReady || isProvisionalChat) {
+        return;
+      }
+      try {
+        const response = await fetch(
+          `/api/chats/${encodeURIComponent(chatId)}/artifacts`,
+          { signal: options?.signal },
+        );
+        if (!response.ok) {
+          return;
+        }
+        const data = (await response.json()) as {
+          readonly artifacts?: WorkspaceArtifactWithVersionsDto[];
+        };
+        const list = data.artifacts ?? [];
+        setArtifacts(list);
+        if (options?.openArtifactId) {
+          setActiveArtifactId(options.openArtifactId);
+          setCanvasOpen(true);
+          setMobilePane("canvas");
+          if (
+            typeof window !== "undefined" &&
+            window.innerWidth >= 1024 &&
+            window.innerWidth < 1280
+          ) {
+            collapseDesktopSidebar();
+          }
+        } else {
+          setActiveArtifactId((current) =>
+            current && list.some((item) => item.id === current)
+              ? current
+              : (list[0]?.id ?? null),
+          );
+        }
+      } catch {
+        // Ignore transient network errors when fetching optional artifacts.
+      }
+    },
+    [chatId, collapseDesktopSidebar, isProvisionalChat, setupStatus.appReady, viewerId],
+  );
 
-    if (restoredPendingMessage) {
-      setPendingUserMessage((current) => current ?? restoredPendingMessage);
+  useEffect(() => {
+    if (!viewerId || !setupStatus.appReady || isProvisionalChat) {
+      return;
+    }
+    const abortController = new AbortController();
+    void fetchArtifacts({ signal: abortController.signal });
+    return () => abortController.abort();
+  }, [fetchArtifacts, isProvisionalChat, setupStatus.appReady, viewerId]);
+
+  useEffect(() => {
+    if (
+      !deepLinkArtifactId ||
+      handledDeepLinkRef.current === deepLinkArtifactId ||
+      artifacts.length === 0
+    ) {
+      return;
+    }
+    const target = artifacts.find((item) => item.id === deepLinkArtifactId);
+    if (!target) {
+      return;
+    }
+    handledDeepLinkRef.current = deepLinkArtifactId;
+    setActiveArtifactId(target.id);
+    setCanvasOpen(true);
+    setMobilePane("canvas");
+    if (
+      typeof window !== "undefined" &&
+      window.innerWidth >= 1024 &&
+      window.innerWidth < 1280
+    ) {
+      collapseDesktopSidebar();
+    }
+  }, [artifacts, collapseDesktopSidebar, deepLinkArtifactId]);
+
+  useEffect(() => {
+    const restoredPendingEntry = readPendingChatEntry(chatId);
+
+    if (restoredPendingEntry) {
+      setPendingUserMessage((current) => current ?? restoredPendingEntry.pendingUserMessage);
+      setPendingTemplateMeta((current) => current ?? restoredPendingEntry.templateMeta);
       setClientError(null);
     }
   }, [chatId]);
@@ -89,14 +314,17 @@ export function SessionChatPage({
       return;
     }
 
-    const pendingMessage = readPendingChatMessage(chatId);
+    const pendingEntry = readPendingChatEntry(chatId);
 
-    if (!pendingMessage) {
+    if (!pendingEntry) {
       setClientError("Message could not be restored. Start a new chat.");
       return;
     }
 
+    const { pendingUserMessage: pendingMessage, templateMeta } = pendingEntry;
+
     setPendingUserMessage((current) => current ?? pendingMessage);
+    setPendingTemplateMeta((current) => current ?? templateMeta);
 
     if (provisionalCreateStartedRef.current.has(chatId)) {
       return;
@@ -113,7 +341,7 @@ export function SessionChatPage({
           return;
         }
 
-        writePendingChatMessage(created.id, pendingMessage);
+        writePendingChatMessage(created.id, pendingMessage, templateMeta);
         clearPendingChatMessage(chatId);
         touchChat({ ...created, status: "generating" });
         setActiveChatId(created.id);
@@ -125,6 +353,7 @@ export function SessionChatPage({
 
         clearPendingChatMessage(chatId);
         setPendingUserMessage(null);
+        setPendingTemplateMeta(undefined);
 
         try {
           window.sessionStorage.setItem("eve-chat-draft", pendingMessage);
@@ -193,7 +422,7 @@ export function SessionChatPage({
   }, [chatId]);
 
   useEffect(() => {
-    if (!viewer || !setupStatus.appReady || isProvisionalChat) {
+    if (!viewerId || !setupStatus.appReady || isProvisionalChat) {
       return;
     }
 
@@ -250,7 +479,7 @@ export function SessionChatPage({
       cancelled = true;
       abortController.abort();
     };
-  }, [chatId, isProvisionalChat, setupStatus.appReady, viewer]);
+  }, [chatId, isProvisionalChat, setupStatus.appReady, viewerId]);
 
   useEffect(() => {
     if (!viewer) {
@@ -288,28 +517,37 @@ export function SessionChatPage({
 
     pendingConsumedRef.current = true;
 
-    void controller.sendMessage(pendingUserMessage, {
-      clearDraft: () => setDraft(""),
-      restoreDraft: (value) => {
-        setPendingUserMessage(null);
-        setDraft(value);
+    void controller.sendMessage(
+      pendingUserMessage,
+      {
+        clearDraft: () => setDraft(""),
+        restoreDraft: (value) => {
+          setPendingUserMessage(null);
+          setPendingTemplateMeta(undefined);
+          setDraft(value);
+        },
       },
-    });
+      pendingTemplateMeta ? { templateMeta: pendingTemplateMeta } : undefined,
+    );
   }, [
     chatId,
     controllerReady,
     controllerStatus.isBusy,
     controllerStatus.isDisabled,
     isLoadingChat,
+    pendingTemplateMeta,
     pendingUserMessage,
   ]);
 
   useEffect(() => {
     if (
       promptQueue.length === 0 ||
+      isDispatchingQueue ||
       isDispatchingRef.current ||
       controllerStatus.isBusy ||
+      controllerStatus.isFinalizing ||
       controllerStatus.isDisabled ||
+      controllerStatus.isWaitingForInput ||
       Boolean(pendingUserMessage) ||
       isLoadingChat ||
       !controllerReady
@@ -329,23 +567,28 @@ export function SessionChatPage({
 
     setPromptQueue((prev) => prev.slice(1));
     isDispatchingRef.current = true;
+    setIsDispatchingQueue(true);
 
     void (async () => {
       try {
         await controller.sendMessage(nextPrompt, {
           clearDraft: () => {},
           restoreDraft: (failedPrompt) => {
-            setPromptQueue((prev) => [failedPrompt, ...prev]);
+            setDraft((current) => (current ? current : failedPrompt));
           },
         });
       } finally {
         isDispatchingRef.current = false;
+        setIsDispatchingQueue(false);
       }
     })();
   }, [
     controllerReady,
     controllerStatus.isBusy,
     controllerStatus.isDisabled,
+    controllerStatus.isFinalizing,
+    controllerStatus.isWaitingForInput,
+    isDispatchingQueue,
     isLoadingChat,
     pendingUserMessage,
     promptQueue,
@@ -355,6 +598,810 @@ export function SessionChatPage({
     setDismissedError(null);
   }, [clientError]);
 
+  const upsertArtifact = useCallback((updated: WorkspaceArtifactWithVersionsDto) => {
+    setArtifacts((prev) => {
+      const idx = prev.findIndex((item) => item.id === updated.id);
+      if (idx === -1) return [...prev, updated];
+      const next = [...prev];
+      next[idx] = updated;
+      return next;
+    });
+  }, []);
+
+  const openCanvasPanel = useCallback(
+    (artifactId?: string) => {
+      setCanvasOpen(true);
+      setMobilePane("canvas");
+      if (artifactId) {
+        setActiveArtifactId(artifactId);
+      }
+      if (
+        typeof window !== "undefined" &&
+        window.innerWidth >= 1024 &&
+        window.innerWidth < 1280
+      ) {
+        collapseDesktopSidebar();
+      }
+    },
+    [collapseDesktopSidebar],
+  );
+
+  const handleToggleCanvas = useCallback(() => {
+    setCanvasOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setMobilePane("canvas");
+        if (
+          typeof window !== "undefined" &&
+          window.innerWidth >= 1024 &&
+          window.innerWidth < 1280
+        ) {
+          collapseDesktopSidebar();
+        }
+      } else {
+        setCanvasExpanded(false);
+        setMobilePane("chat");
+      }
+      return next;
+    });
+  }, [collapseDesktopSidebar]);
+
+  const handleCreateArtifact = useCallback(
+    async (kind: WorkspaceArtifactKind) => {
+      if (!viewer || isProvisionalChat) {
+        setClientError("Send a message first before creating canvas artifacts.");
+        return;
+      }
+      const reg = CANVAS_KIND_REGISTRY[kind];
+      try {
+        setCanvasSaveState("saving");
+        const created = await createArtifactAction({
+          chatId,
+          kind,
+          title: `Untitled ${reg.label}`,
+          content: reg.createDefaultContent(`Untitled ${reg.label}`),
+        });
+        upsertArtifact(created);
+        openCanvasPanel(created.id);
+        setCanvasSaveState("saved");
+      } catch (error) {
+        setCanvasSaveState("error");
+        setClientError(
+          error instanceof Error ? error.message : "Failed to create artifact.",
+        );
+      }
+    },
+    [chatId, isProvisionalChat, openCanvasPanel, upsertArtifact, viewer],
+  );
+
+  const flushPendingArtifactSave = useCallback(async () => {
+    if (autosaveTimerRef.current) {
+      clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
+    const payload = pendingSaveRef.current;
+    if (!payload) return;
+    pendingSaveRef.current = null;
+
+    setCanvasSaveState("saving");
+    try {
+      const updated = await saveWorkingArtifactAction({
+        artifactId: payload.artifactId,
+        content: payload.content,
+        summary: payload.summary,
+      });
+      upsertArtifact(updated);
+      setCanvasSaveState("saved");
+    } catch (error) {
+      setCanvasSaveState("error");
+      setClientError(
+        error instanceof Error ? error.message : "Failed to save artifact.",
+      );
+    }
+  }, [upsertArtifact]);
+
+  const handleChangeArtifactContent = useCallback(
+    (
+      artifactId: string,
+      nextContent: WorkspaceArtifactContent,
+      summary?: string,
+    ) => {
+      // Optimistically update active version content in local state.
+      setArtifacts((prev) =>
+        prev.map((item) => {
+          if (item.id !== artifactId) return item;
+          const activeVer =
+            item.versions.find((v) => v.id === item.activeVersionId) ??
+            item.versions[0];
+          if (!activeVer) return item;
+          return {
+            ...item,
+            versions: item.versions.map((ver) =>
+              ver.id === activeVer.id ? { ...ver, content: nextContent } : ver,
+            ),
+          };
+        }),
+      );
+
+      pendingSaveRef.current = { artifactId, content: nextContent, summary };
+      setCanvasSaveState("saving");
+      if (autosaveTimerRef.current) {
+        clearTimeout(autosaveTimerRef.current);
+      }
+      autosaveTimerRef.current = setTimeout(() => {
+        void flushPendingArtifactSave();
+      }, AUTOSAVE_DEBOUNCE_MS);
+    },
+    [flushPendingArtifactSave],
+  );
+
+  const handleCheckpointArtifact = useCallback(
+    async (artifactId: string) => {
+      await flushPendingArtifactSave();
+      const target = artifacts.find((item) => item.id === artifactId);
+      const activeVer = target
+        ? target.versions.find((v) => v.id === target.activeVersionId) ??
+          target.versions[0]
+        : null;
+      if (!target || !activeVer) return;
+
+      setCanvasSaveState("saving");
+      try {
+        const updated = await checkpointArtifactAction({
+          artifactId,
+          content: activeVer.content,
+          summary: "Manual checkpoint",
+        });
+        upsertArtifact(updated);
+        setCanvasSaveState("saved");
+      } catch (error) {
+        setCanvasSaveState("error");
+        setClientError(
+          error instanceof Error ? error.message : "Failed to save checkpoint.",
+        );
+      }
+    },
+    [artifacts, flushPendingArtifactSave, upsertArtifact],
+  );
+
+  const handleRenameArtifact = useCallback(
+    async (artifactId: string, title: string) => {
+      try {
+        const updated = await renameArtifactAction({ artifactId, title });
+        upsertArtifact(updated);
+      } catch (error) {
+        setClientError(
+          error instanceof Error ? error.message : "Failed to rename artifact.",
+        );
+      }
+    },
+    [upsertArtifact],
+  );
+
+  const handleRestoreVersion = useCallback(
+    async (artifactId: string, versionId: string) => {
+      try {
+        const updated = await restoreArtifactVersionAction({
+          artifactId,
+          versionId,
+        });
+        upsertArtifact(updated);
+        setCanvasSaveState("saved");
+      } catch (error) {
+        setClientError(
+          error instanceof Error ? error.message : "Failed to restore version.",
+        );
+      }
+    },
+    [upsertArtifact],
+  );
+
+  const handleDeleteArtifact = useCallback(
+    async (artifactId: string) => {
+      try {
+        await deleteArtifactAction(artifactId);
+        setArtifacts((prev) => {
+          const remaining = prev.filter((item) => item.id !== artifactId);
+          setActiveArtifactId((current) =>
+            current === artifactId ? (remaining[0]?.id ?? null) : current,
+          );
+          if (remaining.length === 0) {
+            setCanvasOpen(false);
+            setCanvasExpanded(false);
+            setMobilePane("chat");
+          }
+          return remaining;
+        });
+      } catch (error) {
+        setClientError(
+          error instanceof Error ? error.message : "Failed to delete artifact.",
+        );
+      }
+    },
+    [],
+  );
+
+  const handleOpenArtifact = useCallback(
+    (artifactId: string) => {
+      if (artifacts.some((item) => item.id === artifactId)) {
+        openCanvasPanel(artifactId);
+      } else {
+        void fetchArtifacts({ openArtifactId: artifactId });
+      }
+    },
+    [artifacts, fetchArtifacts, openCanvasPanel],
+  );
+
+  const handleCanvasArtifactEvent = useCallback(
+    (artifactId: string) => {
+      void fetchArtifacts({ openArtifactId: artifactId });
+    },
+    [fetchArtifacts],
+  );
+
+  const handlePromoteToDocument = useCallback(
+    async (markdown: string) => {
+      if (!viewer || isProvisionalChat) {
+        setClientError("Send a message first before opening content in canvas.");
+        return;
+      }
+      const title = deriveDocumentTitleFromMarkdown(markdown, "Chat Note");
+      try {
+        setCanvasSaveState("saving");
+        const created = await createArtifactAction({
+          chatId,
+          kind: "document",
+          title,
+          content: { kind: "document", markdown },
+          summary: "Promoted from chat message",
+        });
+        upsertArtifact(created);
+        openCanvasPanel(created.id);
+        setCanvasSaveState("saved");
+      } catch (error) {
+        setCanvasSaveState("error");
+        setClientError(
+          error instanceof Error ? error.message : "Failed to open in canvas.",
+        );
+      }
+    },
+    [chatId, isProvisionalChat, openCanvasPanel, upsertArtifact, viewer],
+  );
+
+  const handlePromoteTableToSheet = useCallback(
+    async (markdown: string) => {
+      if (!viewer || isProvisionalChat) {
+        return;
+      }
+      const extracted = extractMarkdownTableToSheet(markdown, "Table 1");
+      if (!extracted) {
+        setClientError("No Markdown table found in message.");
+        return;
+      }
+      const title = deriveDocumentTitleFromMarkdown(markdown, "Extracted Table");
+      try {
+        setCanvasSaveState("saving");
+        const created = await createArtifactAction({
+          chatId,
+          kind: "sheet",
+          title,
+          content: { kind: "sheet", sheets: [extracted] },
+          summary: "Extracted table from chat message",
+        });
+        upsertArtifact(created);
+        openCanvasPanel(created.id);
+        setCanvasSaveState("saved");
+      } catch (error) {
+        setCanvasSaveState("error");
+        setClientError(
+          error instanceof Error ? error.message : "Failed to extract table.",
+        );
+      }
+    },
+    [chatId, isProvisionalChat, openCanvasPanel, upsertArtifact, viewer],
+  );
+
+  const handleOpenScreenshotInBrowser = useCallback(
+    async ({ sandboxId, dataUrl }: { readonly sandboxId: string; readonly dataUrl: string }) => {
+      if (!viewer || isProvisionalChat) {
+        return;
+      }
+      try {
+        setCanvasSaveState("saving");
+        const created = await createArtifactAction({
+          chatId,
+          kind: "browser",
+          title: `Guest Desktop (${sandboxId})`,
+          content: {
+            kind: "browser",
+            mode: "snapshot",
+            url: "",
+            title: `Hyper-V ${sandboxId}`,
+            history: [],
+            historyIndex: -1,
+            viewport: "desktop",
+            sandboxId,
+            snapshot: {
+              capturedAt: new Date().toISOString(),
+              screenshotDataUrl: dataUrl,
+            },
+          },
+          summary: `Captured from Hyper-V ${sandboxId}`,
+        });
+        upsertArtifact(created);
+        openCanvasPanel(created.id);
+        setCanvasSaveState("saved");
+      } catch (error) {
+        setCanvasSaveState("error");
+        setClientError(
+          error instanceof Error ? error.message : "Failed to open screenshot in canvas.",
+        );
+      }
+    },
+    [chatId, isProvisionalChat, openCanvasPanel, upsertArtifact, viewer],
+  );
+
+  const handleOpenScreenshotInMedia = useCallback(
+    async ({ sandboxId, dataUrl }: { readonly sandboxId: string; readonly dataUrl: string }) => {
+      if (!viewer || isProvisionalChat) return;
+      if (!isSafeMediaSrc(dataUrl)) {
+        setClientError("Screenshot format or size is not allowed in Media canvas.");
+        return;
+      }
+      const itemId = `mxc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const capturedAt = new Date().toISOString();
+      const newItem = {
+        id: itemId,
+        mediaType: "image" as const,
+        title: `${sandboxId} · ${new Date(capturedAt).toLocaleTimeString()}`,
+        src: dataUrl,
+        sandboxId,
+        capturedAt,
+      };
+      try {
+        setCanvasSaveState("saving");
+        const existingMedia = artifacts.find((a) => a.kind === "media");
+        if (existingMedia) {
+          const activeVer =
+            existingMedia.versions.find((v) => v.id === existingMedia.activeVersionId) ??
+            existingMedia.versions[0];
+          if (activeVer?.content.kind === "media") {
+            const prevMedia = activeVer.content as MediaCanvasContent;
+            const prevActiveId = prevMedia.activeItemId ?? prevMedia.items[0]?.id ?? null;
+            const nextMedia = applyMediaPatches(prevMedia, [
+              { op: "addItem", item: newItem },
+              ...(prevActiveId
+                ? [
+                    { op: "setMode" as const, mode: "compare" as const },
+                    {
+                      op: "setComparePair" as const,
+                      activeItemId: prevActiveId,
+                      compareItemId: itemId,
+                    },
+                  ]
+                : []),
+            ]);
+            const updated = await checkpointArtifactAction({
+              artifactId: existingMedia.id,
+              content: nextMedia,
+              summary: `Added ${sandboxId} screenshot for comparison`,
+            });
+            upsertArtifact(updated);
+            openCanvasPanel(updated.id);
+            setCanvasSaveState("saved");
+            return;
+          }
+        }
+        const created = await createArtifactAction({
+          chatId,
+          kind: "media",
+          title: `Hyper-V Captures (${sandboxId})`,
+          content: {
+            kind: "media",
+            mode: "gallery",
+            activeItemId: itemId,
+            compareItemId: null,
+            items: [newItem],
+          },
+          summary: `Captured from Hyper-V ${sandboxId}`,
+        });
+        upsertArtifact(created);
+        openCanvasPanel(created.id);
+        setCanvasSaveState("saved");
+      } catch (error) {
+        setCanvasSaveState("error");
+        setClientError(
+          error instanceof Error ? error.message : "Failed to add screenshot to Media.",
+        );
+      }
+    },
+    [artifacts, chatId, isProvisionalChat, openCanvasPanel, upsertArtifact, viewer],
+  );
+
+  const handleAskEve = useCallback((promptHint?: string) => {
+    setMobilePane("chat");
+    setCanvasExpanded(false);
+    if (promptHint) {
+      setDraft((current) => (current.trim().length > 0 ? current : promptHint));
+    }
+    window.requestAnimationFrame(() => {
+      composerRef.current?.focus();
+    });
+  }, []);
+
+  const handleCrossArtifactAction = useCallback(
+    async (action: CanvasCrossArtifactAction) => {
+      if (!viewer || isProvisionalChat) {
+        setClientError("Send a message first before creating canvas artifacts.");
+        return;
+      }
+
+      try {
+        if (action.type === "pin_browser_snapshot") {
+          setCanvasSaveState("saving");
+          const updated = await checkpointArtifactAction({
+            artifactId: action.artifactId,
+            content: action.content,
+            summary: action.summary,
+          });
+          upsertArtifact(updated);
+          setCanvasSaveState("saved");
+          return;
+        }
+
+        if (action.type === "browser_clip_to_document") {
+          setCanvasSaveState("saving");
+          const existingDoc = artifacts.find((a) => a.kind === "document");
+          if (existingDoc) {
+            const activeVer =
+              existingDoc.versions.find((v) => v.id === existingDoc.activeVersionId) ??
+              existingDoc.versions[0];
+            if (activeVer?.content.kind === "document") {
+              const nextDoc = appendBrowserClipToDocument(
+                activeVer.content as DocumentCanvasContent,
+                action.browser,
+              );
+              const updated = await checkpointArtifactAction({
+                artifactId: existingDoc.id,
+                content: nextDoc,
+                summary: `Clipped ${action.browser.title || action.browser.url || "page"}`,
+              });
+              upsertArtifact(updated);
+              openCanvasPanel(updated.id);
+              setCanvasSaveState("saved");
+              return;
+            }
+          }
+          const clipMd = buildBrowserClipMarkdown(action.browser);
+          const created = await createArtifactAction({
+            chatId,
+            kind: "document",
+            title: action.browser.title?.trim() || "Web Clip",
+            content: { kind: "document", markdown: `${clipMd}\n` },
+            summary: "Clipped from browser canvas",
+          });
+          upsertArtifact(created);
+          openCanvasPanel(created.id);
+          setCanvasSaveState("saved");
+          return;
+        }
+
+        if (action.type === "browser_extract_to_sheet") {
+          const excerpt = action.browser.snapshot?.excerptMarkdown ?? "";
+          if (excerpt && hasMarkdownTable(excerpt)) {
+            const extracted = extractMarkdownTableToSheet(excerpt, "Extracted");
+            if (extracted) {
+              setCanvasSaveState("saving");
+              const created = await createArtifactAction({
+                chatId,
+                kind: "sheet",
+                title: `${action.browser.title?.trim() || action.artifactTitle} Data`,
+                content: { kind: "sheet", sheets: [extracted] },
+                summary: "Extracted table from browser snapshot",
+              });
+              upsertArtifact(created);
+              openCanvasPanel(created.id);
+              setCanvasSaveState("saved");
+              return;
+            }
+          }
+          handleAskEve(
+            `Extract the structured data from "${action.browser.title || action.browser.url || action.artifactTitle}" into a new spreadsheet artifact using canvas_create_artifact with kind "sheet".`,
+          );
+          return;
+        }
+
+        if (action.type === "browser_add_to_slides") {
+          setCanvasSaveState("saving");
+          const newSlide = buildSlideFromBrowserContent(action.browser);
+          const existingDeck = artifacts.find((a) => a.kind === "slides");
+          if (existingDeck) {
+            const activeVer =
+              existingDeck.versions.find((v) => v.id === existingDeck.activeVersionId) ??
+              existingDeck.versions[0];
+            if (activeVer?.content.kind === "slides") {
+              const prevSlides = activeVer.content as SlidesCanvasContent;
+              const nextDeck: SlidesCanvasContent = {
+                ...prevSlides,
+                slides: [...prevSlides.slides, newSlide],
+              };
+              const updated = await checkpointArtifactAction({
+                artifactId: existingDeck.id,
+                content: nextDeck,
+                summary: `Added slide from ${action.browser.title || "browser"}`,
+              });
+              upsertArtifact(updated);
+              openCanvasPanel(updated.id);
+              setCanvasSaveState("saved");
+              return;
+            }
+          }
+          const created = await createArtifactAction({
+            chatId,
+            kind: "slides",
+            title: action.browser.title?.trim() || "Web Snapshot Deck",
+            content: {
+              kind: "slides",
+              theme: { id: "clean-light" },
+              slides: [newSlide],
+            },
+            summary: "Created from browser canvas",
+          });
+          upsertArtifact(created);
+          openCanvasPanel(created.id);
+          setCanvasSaveState("saved");
+          return;
+        }
+
+        if (action.type === "browser_send_to_media") {
+          const item = buildMediaItemFromBrowserContent(action.browser);
+          if (!item) {
+            setClientError("No safe screenshot available to send to Media.");
+            return;
+          }
+          setCanvasSaveState("saving");
+          const existingMedia = artifacts.find((a) => a.kind === "media");
+          if (existingMedia) {
+            const activeVer =
+              existingMedia.versions.find((v) => v.id === existingMedia.activeVersionId) ??
+              existingMedia.versions[0];
+            if (activeVer?.content.kind === "media") {
+              const prevMedia = activeVer.content as MediaCanvasContent;
+              const nextMedia: MediaCanvasContent = {
+                ...prevMedia,
+                activeItemId: item.id,
+                items: [...prevMedia.items, item],
+              };
+              const updated = await checkpointArtifactAction({
+                artifactId: existingMedia.id,
+                content: nextMedia,
+                summary: `Added screenshot: ${item.title}`,
+              });
+              upsertArtifact(updated);
+              openCanvasPanel(updated.id);
+              setCanvasSaveState("saved");
+              return;
+            }
+          }
+          const created = await createArtifactAction({
+            chatId,
+            kind: "media",
+            title: "Captured Screenshots",
+            content: {
+              kind: "media",
+              mode: "gallery",
+              activeItemId: item.id,
+              compareItemId: null,
+              items: [item],
+            },
+            summary: "Created from browser screenshot",
+          });
+          upsertArtifact(created);
+          openCanvasPanel(created.id);
+          setCanvasSaveState("saved");
+          return;
+        }
+
+        if (action.type === "slides_to_document") {
+          setCanvasSaveState("saving");
+          const memo = buildDocumentFromSlidesContent(
+            action.slides,
+            action.deckTitle,
+          );
+          const created = await createArtifactAction({
+            chatId,
+            kind: "document",
+            title: `${action.deckTitle} — Memo`,
+            content: memo,
+            summary: "Executive memo generated from slides",
+          });
+          upsertArtifact(created);
+          openCanvasPanel(created.id);
+          setCanvasSaveState("saved");
+          return;
+        }
+
+        if (action.type === "document_to_board") {
+          handleAskEve(
+            `Turn the action items, risks, and milestones from the "${action.title}" document (artifactId: ${action.artifactId}) into a structured board artifact using canvas_create_artifact with kind "board".`,
+          );
+          return;
+        }
+
+        if (action.type === "board_to_document") {
+          setCanvasSaveState("saving");
+          const created = await createArtifactAction({
+            chatId,
+            kind: "document",
+            title: action.title,
+            content: { kind: "document", markdown: action.markdown },
+            summary: "Exported register from board canvas",
+          });
+          upsertArtifact(created);
+          openCanvasPanel(created.id);
+          setCanvasSaveState("saved");
+          return;
+        }
+
+        if (action.type === "media_clip_to_document") {
+          setCanvasSaveState("saving");
+          const citation = buildMediaCitationMarkdown(action.item, action.annotation);
+          const existingDoc = artifacts.find((a) => a.kind === "document");
+          if (existingDoc) {
+            const activeVer =
+              existingDoc.versions.find((v) => v.id === existingDoc.activeVersionId) ??
+              existingDoc.versions[0];
+            if (activeVer?.content.kind === "document") {
+              const prevDoc = activeVer.content as DocumentCanvasContent;
+              const base = prevDoc.markdown.trimEnd();
+              const nextDoc: DocumentCanvasContent = {
+                kind: "document",
+                markdown: base ? `${base}\n\n---\n\n${citation}\n` : `${citation}\n`,
+              };
+              const updated = await checkpointArtifactAction({
+                artifactId: existingDoc.id,
+                content: nextDoc,
+                summary: `Clipped media citation: ${action.item.title}`,
+              });
+              upsertArtifact(updated);
+              openCanvasPanel(updated.id);
+              setCanvasSaveState("saved");
+              return;
+            }
+          }
+          const created = await createArtifactAction({
+            chatId,
+            kind: "document",
+            title: action.item.title,
+            content: { kind: "document", markdown: `${citation}\n` },
+            summary: "Clipped from media canvas",
+          });
+          upsertArtifact(created);
+          openCanvasPanel(created.id);
+          setCanvasSaveState("saved");
+          return;
+        }
+
+        if (action.type === "media_add_to_slides") {
+          if (!isSafeMediaSrc(action.item.src)) {
+            setClientError("Media source is not safe to embed in slides.");
+            return;
+          }
+          setCanvasSaveState("saving");
+          const slideId = `slide-${Date.now()}`;
+          const newSlide = {
+            id: slideId,
+            layout: "two-column" as const,
+            title: action.item.title,
+            ...(action.item.sandboxId ? { subtitle: action.item.sandboxId } : {}),
+            blocks: [
+              {
+                id: `${slideId}-img`,
+                type: "image" as const,
+                src: action.item.src,
+                alt: action.item.title,
+              },
+              ...(action.item.annotations && action.item.annotations.length > 0
+                ? [
+                    {
+                      id: `${slideId}-notes`,
+                      type: "bullets" as const,
+                      items: action.item.annotations.map(
+                        (a) => `${a.label}${a.note ? `: ${a.note}` : ""}`,
+                      ),
+                    },
+                  ]
+                : []),
+            ],
+            speakerNotes: action.item.caption ?? "",
+          };
+          const existingDeck = artifacts.find((a) => a.kind === "slides");
+          if (existingDeck) {
+            const activeVer =
+              existingDeck.versions.find((v) => v.id === existingDeck.activeVersionId) ??
+              existingDeck.versions[0];
+            if (activeVer?.content.kind === "slides") {
+              const prevSlides = activeVer.content as SlidesCanvasContent;
+              const updated = await checkpointArtifactAction({
+                artifactId: existingDeck.id,
+                content: {
+                  ...prevSlides,
+                  slides: [...prevSlides.slides, newSlide],
+                },
+                summary: `Added slide from media: ${action.item.title}`,
+              });
+              upsertArtifact(updated);
+              openCanvasPanel(updated.id);
+              setCanvasSaveState("saved");
+              return;
+            }
+          }
+          const created = await createArtifactAction({
+            chatId,
+            kind: "slides",
+            title: `${action.item.title} Deck`,
+            content: {
+              kind: "slides",
+              theme: { id: "clean-light" },
+              slides: [newSlide],
+            },
+            summary: "Created from media canvas",
+          });
+          upsertArtifact(created);
+          openCanvasPanel(created.id);
+          setCanvasSaveState("saved");
+        }
+      } catch (error) {
+        setCanvasSaveState("error");
+        setClientError(
+          error instanceof Error
+            ? error.message
+            : "Cross-artifact action failed.",
+        );
+      }
+    },
+    [
+      artifacts,
+      chatId,
+      handleAskEve,
+      isProvisionalChat,
+      openCanvasPanel,
+      upsertArtifact,
+      viewer,
+    ],
+  );
+
+  const handleResizePointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      event.preventDefault();
+      const container = splitContainerRef.current;
+      if (!container) return;
+
+      const onPointerMove = (moveEvent: PointerEvent) => {
+        const rect = container.getBoundingClientRect();
+        if (rect.width <= 0) return;
+        const pct = ((rect.right - moveEvent.clientX) / rect.width) * 100;
+        const clamped = clampCanvasWidth(pct);
+        setCanvasWidthPct(clamped);
+      };
+
+      const onPointerUp = () => {
+        window.removeEventListener("pointermove", onPointerMove);
+        window.removeEventListener("pointerup", onPointerUp);
+        setCanvasWidthPct((latest) => {
+          try {
+            window.localStorage.setItem(CANVAS_WIDTH_STORAGE_KEY, String(latest));
+          } catch {}
+          return latest;
+        });
+      };
+
+      window.addEventListener("pointermove", onPointerMove);
+      window.addEventListener("pointerup", onPointerUp);
+    },
+    [],
+  );
+
   const handleControllerChange = useCallback(
     (controller: AgentChatController | null, status: AgentChatControllerStatus) => {
       controllerRef.current = controller;
@@ -362,7 +1409,10 @@ export function SessionChatPage({
       setControllerStatus((current) =>
         current.isBusy === status.isBusy &&
         current.isDisabled === status.isDisabled &&
-        current.isEmpty === status.isEmpty
+        current.isEmpty === status.isEmpty &&
+        current.isFinalizing === status.isFinalizing &&
+        current.isWaitingForInput === status.isWaitingForInput &&
+        current.disabledReason === status.disabledReason
           ? current
           : status,
       );
@@ -378,57 +1428,131 @@ export function SessionChatPage({
     setPromptQueue([]);
   }, []);
 
-  const handleComposerSubmit = useCallback(async (text: string) => {
-    const trimmed = text.trim();
-    if (!trimmed) {
-      return;
+  const handleComposerSubmit = useCallback(
+    async (text: string, templateMeta?: TemplateExecutionMetadata) => {
+      const trimmed = text.trim();
+      if (!trimmed) {
+        return;
+      }
+
+      if (isLoadingChat) {
+        setClientError("Chat history is still loading.");
+        return;
+      }
+
+      if (
+        controllerStatus.isBusy ||
+        controllerStatus.isFinalizing ||
+        Boolean(pendingUserMessage) ||
+        isDispatchingQueue ||
+        isDispatchingRef.current ||
+        promptQueue.length > 0
+      ) {
+        setPromptQueue((prev) => [...prev, trimmed]);
+        setDraft("");
+        return;
+      }
+
+      const controller = controllerRef.current;
+
+      if (!controller) {
+        setClientError("Chat is still getting ready.");
+        return;
+      }
+
+      await controller.sendMessage(
+        trimmed,
+        {
+          clearDraft: () => setDraft(""),
+          restoreDraft: setDraft,
+        },
+        templateMeta ? { templateMeta } : undefined,
+      );
+    },
+    [
+      controllerStatus.isBusy,
+      controllerStatus.isFinalizing,
+      isDispatchingQueue,
+      isLoadingChat,
+      pendingUserMessage,
+      promptQueue.length,
+    ],
+  );
+
+  const enabledConnectionList = useMemo(
+    () =>
+      Object.entries(enabledConnections)
+        .filter(([, enabled]) => enabled)
+        .map(([name]) => name),
+    [enabledConnections],
+  );
+
+  const templateContext = useMemo(
+    () =>
+      buildTemplateContext({
+        viewer,
+        chat: activeChat ? { id: activeChat.id, title: activeChat.title } : { id: chatId },
+        events: activeChat?.events,
+        enabledConnections: enabledConnectionList,
+      }),
+    [activeChat, chatId, enabledConnectionList, viewer],
+  );
+
+  const activeArtifact = useMemo(
+    () =>
+      artifacts.find((item) => item.id === activeArtifactId) ?? artifacts[0] ?? null,
+    [activeArtifactId, artifacts],
+  );
+
+  const canvasContext = useMemo<CanvasClientContextPayload | null>(() => {
+    if (!canvasOpen && artifacts.length === 0) {
+      return null;
     }
+    const activeVer = activeArtifact
+      ? activeArtifact.versions.find((v) => v.id === activeArtifact.activeVersionId) ??
+        activeArtifact.versions[0]
+      : null;
 
-    if (isLoadingChat) {
-      setClientError("Chat history is still loading.");
-      return;
-    }
-
-    // If eve is busy responding, dispatching, or has queued prompts, queue this prompt (FIFO)
-    if (
-      controllerStatus.isBusy ||
-      Boolean(pendingUserMessage) ||
-      isDispatchingRef.current ||
-      promptQueue.length > 0
-    ) {
-      setPromptQueue((prev) => [...prev, trimmed]);
-      setDraft("");
-      return;
-    }
-
-    const controller = controllerRef.current;
-
-    if (!controller) {
-      setClientError("Chat is still getting ready.");
-      return;
-    }
-
-    await controller.sendMessage(trimmed, {
-      clearDraft: () => setDraft(""),
-      restoreDraft: setDraft,
-    });
-  }, [controllerStatus.isBusy, isLoadingChat, pendingUserMessage, promptQueue.length]);
+    return {
+      chatId,
+      ...(activeArtifact && activeVer
+        ? {
+            activeArtifact: {
+              artifactId: activeArtifact.id,
+              kind: activeArtifact.kind,
+              title: activeArtifact.title,
+              versionNumber: activeVer.versionNumber,
+              ...(canvasSelection ? { selection: canvasSelection } : {}),
+            },
+          }
+        : {}),
+      artifacts: artifacts.map((item) => ({
+        id: item.id,
+        kind: item.kind,
+        title: item.title,
+      })),
+    };
+  }, [activeArtifact, artifacts, canvasOpen, canvasSelection, chatId]);
 
   const handleComposerStop = useCallback(() => {
     controllerRef.current?.stop();
   }, []);
 
-  const handlePendingUserMessageSettled = useCallback((message?: string) => {
-    clearPendingChatMessage(chatId);
+  const handlePendingUserMessageSettled = useCallback(
+    (message?: string) => {
+      clearPendingChatMessage(chatId);
 
-    if (message) {
-      settledPendingMessagesRef.current.add(message);
-    }
+      if (message) {
+        settledPendingMessagesRef.current.add(message);
+      }
 
-    setPendingUserMessage((current) =>
-      !message || current === message ? null : current,
-    );
-  }, [chatId]);
+      setPendingUserMessage((current) =>
+        !message || current === message ? null : current,
+      );
+      setPendingTemplateMeta(undefined);
+    },
+    [chatId],
+  );
 
   const handleActiveChatUpdated = useCallback((nextActiveChat: ActiveChat) => {
     setActiveChat(nextActiveChat);
@@ -450,9 +1574,36 @@ export function SessionChatPage({
     isLoadingChat,
     setupStatus,
   });
+  const queueStatusLabel = controllerStatus.isWaitingForInput
+    ? "Paused — answer eve's question first"
+    : controllerStatus.isDisabled && controllerStatus.disabledReason
+      ? "Paused — resolve action above first"
+      : "Sends automatically in sequence (FIFO)";
+
+  const canvasToggleButton = (
+    <Button
+      aria-label={canvasOpen ? "Hide canvas" : "Open canvas"}
+      className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
+      onClick={handleToggleCanvas}
+      size="xs"
+      type="button"
+      variant={canvasOpen ? "secondary" : "ghost"}
+    >
+      <PanelRightIcon className="size-3.5" />
+      <span className="hidden sm:inline">Canvas</span>
+      {artifacts.length > 0 ? (
+        <Badge className="px-1 py-0 text-[10px]" variant="outline">
+          {artifacts.length}
+        </Badge>
+      ) : null}
+    </Button>
+  );
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      <Suspense fallback={null}>
+        <ArtifactQuerySync onArtifactParam={setDeepLinkArtifactId} />
+      </Suspense>
       {toastError ? (
         <ErrorToast
           message={toastError}
@@ -460,35 +1611,181 @@ export function SessionChatPage({
         />
       ) : null}
 
-      <AgentChatSession
-        activeChat={activeChat}
-        chatId={chatId}
-        key={sessionInstanceKey}
-        onActiveChatUpdated={handleActiveChatUpdated}
-        onPendingUserMessageSettled={handlePendingUserMessageSettled}
-        onControllerChange={handleControllerChange}
-        pendingUserMessage={pendingUserMessage}
-      />
-
-      <div className="shrink-0 pb-4 sm:pb-6">
-        <div className="mx-auto w-full max-w-2xl px-4 sm:px-6">
-          <PromptQueueBadge
-            onClearAll={handleClearQueue}
-            onRemove={handleRemoveQueueItem}
-            queue={promptQueue}
-          />
-          <ChatComposer
-            disabled={composerDisabled}
-            disabledReason={composerDisabledReason}
-            footerStart={<ComposerFooterControls setupStatus={setupStatus} />}
-            isBusy={controllerStatus.isBusy}
-            onChange={setDraft}
-            onStop={handleComposerStop}
-            onSubmit={handleComposerSubmit}
-            placeholder="Ask anything..."
-            value={draft}
-          />
+      {/* Mobile Chat | Canvas switcher */}
+      {canvasOpen ? (
+        <div className="flex shrink-0 items-center justify-center gap-1 border-b border-border bg-muted/20 px-3 py-1.5 pt-14 lg:hidden">
+          <button
+            className={cn(
+              "rounded-md px-3 py-1 text-xs font-medium transition-colors",
+              mobilePane === "chat"
+                ? "bg-background text-foreground shadow-xs"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+            onClick={() => setMobilePane("chat")}
+            type="button"
+          >
+            Chat
+          </button>
+          <button
+            className={cn(
+              "rounded-md px-3 py-1 text-xs font-medium transition-colors",
+              mobilePane === "canvas"
+                ? "bg-background text-foreground shadow-xs"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+            onClick={() => setMobilePane("canvas")}
+            type="button"
+          >
+            Canvas {artifacts.length > 0 ? `(${artifacts.length})` : ""}
+          </button>
         </div>
+      ) : null}
+
+      <div
+        className="flex min-h-0 flex-1 overflow-hidden"
+        ref={splitContainerRef}
+      >
+        {/* Center: Chat pane */}
+        <div
+          className={cn(
+            "flex min-h-0 min-w-0 flex-1 flex-col",
+            canvasOpen && mobilePane === "canvas" && "hidden lg:flex",
+            canvasOpen && canvasExpanded && "lg:hidden",
+          )}
+        >
+          <AgentChatSession
+            activeChat={activeChat}
+            canvasContext={canvasContext}
+            chatId={chatId}
+            headerActions={canvasToggleButton}
+            key={sessionInstanceKey}
+            onActiveChatUpdated={handleActiveChatUpdated}
+            onCanvasArtifactEvent={handleCanvasArtifactEvent}
+            onControllerChange={handleControllerChange}
+            onOpenArtifact={handleOpenArtifact}
+            onOpenScreenshotInBrowser={handleOpenScreenshotInBrowser}
+            onOpenScreenshotInMedia={handleOpenScreenshotInMedia}
+            onPromoteTableToSheet={handlePromoteTableToSheet}
+            onPromoteToDocument={handlePromoteToDocument}
+            onPendingUserMessageSettled={handlePendingUserMessageSettled}
+            pendingUserMessage={pendingUserMessage}
+          />
+
+          <div className="shrink-0 pb-4 sm:pb-6">
+            <div className="mx-auto w-full max-w-2xl px-4 sm:px-6">
+              {canvasOpen && activeArtifact && canvasSelection ? (
+                <div className="mb-1.5 flex items-center gap-1.5">
+                  <button
+                    className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-border/80 bg-muted/60 px-2.5 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:bg-muted"
+                    onClick={() => openCanvasPanel(activeArtifact.id)}
+                    type="button"
+                  >
+                    <SparklesIcon className="size-3 shrink-0 text-muted-foreground" />
+                    <span className="truncate">
+                      {formatSelectionChipLabel(
+                        activeArtifact.kind,
+                        activeArtifact.title,
+                        canvasSelection,
+                      )}
+                    </span>
+                  </button>
+                  <button
+                    aria-label="Clear canvas selection context"
+                    className="cursor-pointer rounded-full p-0.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                    onClick={() => setCanvasSelection(undefined)}
+                    type="button"
+                  >
+                    <XIcon className="size-3" />
+                  </button>
+                </div>
+              ) : null}
+              <PromptQueueBadge
+                onClearAll={handleClearQueue}
+                onRemove={handleRemoveQueueItem}
+                queue={promptQueue}
+                statusLabel={queueStatusLabel}
+              />
+              <ChatComposer
+                composerRef={composerRef}
+                disabled={composerDisabled}
+                disabledReason={composerDisabledReason}
+                enableTemplates={Boolean(
+                  viewer && setupStatus.appReady && !isLoadingChat,
+                )}
+                footerStart={<ComposerFooterControls setupStatus={setupStatus} />}
+                isBusy={
+                  controllerStatus.isBusy || Boolean(controllerStatus.isFinalizing)
+                }
+                onChange={setDraft}
+                onStop={handleComposerStop}
+                onSubmit={handleComposerSubmit}
+                onTemplateSubmit={handleComposerSubmit}
+                placeholder="Ask anything..."
+                templateContext={templateContext}
+                value={draft}
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Desktop resize handle */}
+        {canvasOpen && !canvasExpanded ? (
+          <div
+            aria-label="Resize canvas pane"
+            className="hidden w-1 shrink-0 cursor-col-resize bg-border/60 transition-colors hover:bg-foreground/30 lg:block"
+            onPointerDown={handleResizePointerDown}
+            role="separator"
+          />
+        ) : null}
+
+        {/* Right: Display & Editor Canvas pane */}
+        {canvasOpen ? (
+          <section
+            className={cn(
+              "flex min-h-0 min-w-0 flex-1 flex-col border-border lg:flex-none lg:border-l lg:pt-10",
+              !canvasExpanded && "lg:w-[var(--canvas-width)]",
+              mobilePane === "chat" && "hidden lg:flex",
+            )}
+            style={
+              canvasExpanded
+                ? { width: "100%" }
+                : ({ "--canvas-width": `${canvasWidthPct}%` } as CSSProperties)
+            }
+          >
+            <div
+              className={cn(
+                "flex min-h-0 flex-1 flex-col",
+                !canvasExpanded && "lg:w-full",
+              )}
+            >
+              <CanvasHost
+                activeArtifactId={activeArtifactId}
+                artifacts={artifacts}
+                expanded={canvasExpanded}
+                onAskEve={handleAskEve}
+                onChangeContent={handleChangeArtifactContent}
+                onCheckpoint={handleCheckpointArtifact}
+                onClose={() => {
+                  setCanvasOpen(false);
+                  setCanvasExpanded(false);
+                  setMobilePane("chat");
+                }}
+                onCreateArtifact={handleCreateArtifact}
+                onCrossArtifactAction={handleCrossArtifactAction}
+                onDeleteArtifact={handleDeleteArtifact}
+                onRenameArtifact={handleRenameArtifact}
+                onRestoreVersion={handleRestoreVersion}
+                onSelectArtifact={(id) => {
+                  setActiveArtifactId(id);
+                  setCanvasSelection(undefined);
+                }}
+                onSelectionChange={setCanvasSelection}
+                onToggleExpand={() => setCanvasExpanded((prev) => !prev)}
+                saveState={canvasSaveState}
+              />
+            </div>
+          </section>
+        ) : null}
       </div>
 
       <div className="hidden" aria-hidden>

@@ -8,10 +8,12 @@ export function PromptQueueBadge({
   queue,
   onRemove,
   onClearAll,
+  statusLabel = "Sends automatically in sequence (FIFO)",
 }: {
   readonly queue: readonly string[];
   readonly onRemove: (index: number) => void;
   readonly onClearAll: () => void;
+  readonly statusLabel?: string;
 }) {
   if (queue.length === 0) {
     return null;
@@ -31,7 +33,7 @@ export function PromptQueueBadge({
 
         <div className="flex items-center gap-2">
           <span className="hidden text-[11px] text-muted-foreground sm:inline-block">
-            Sends automatically in sequence (FIFO)
+            {statusLabel}
           </span>
           {queue.length > 1 ? (
             <Button

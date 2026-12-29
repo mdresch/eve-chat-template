@@ -13,8 +13,12 @@ export type EnabledConnections = {
 
 type ChatShellContextValue = {
   readonly activeChatId: string | null;
+  readonly chats: readonly ChatListItem[];
+  readonly collapseDesktopSidebar: () => void;
   readonly desktopSidebarOpen: boolean;
   readonly enabledConnections: EnabledConnections;
+  readonly isLoadingChats: boolean;
+  readonly openSidebar: () => void;
   readonly removeChat: (chatId: string) => void;
   readonly requestSignIn: (draft?: string) => void;
   readonly setActiveChatId: (chatId: string | null) => void;

@@ -3,8 +3,9 @@
 // DATABASE_URL/Upstash vars, which come from separate Marketplace
 // integrations, are re-provisioned differently, and are already validated
 // by lib/setup.ts's SetupStatus).
+// ANTHROPIC_API_KEY is optional because per-user providers can be configured
+// in /settings.
 export const VERCEL_MANAGED_ENV_KEYS = [
-  "ANTHROPIC_API_KEY",
   "BETTER_AUTH_SECRET",
   "NEXT_PUBLIC_VERCEL_APP_CLIENT_ID",
   "VERCEL_APP_CLIENT_SECRET",

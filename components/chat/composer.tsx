@@ -1,25 +1,46 @@
 "use client";
 
-import { ArrowUpIcon, Loader2Icon, SquareIcon } from "lucide-react";
+import {
+  ArrowUpIcon,
+  LayoutTemplateIcon,
+  Loader2Icon,
+  SquareIcon,
+} from "lucide-react";
 import {
   useCallback,
   useEffect,
   useId,
+  useImperativeHandle,
   useRef,
+  useState,
   type FormEvent,
   type KeyboardEvent,
   type ReactNode,
+  type Ref,
 } from "react";
+import {
+  TemplatePicker,
+  type TemplatePickerHandle,
+} from "@/components/chat/template-picker";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { getChatMessageLength, MAX_CHAT_MESSAGE_CHARS } from "@/lib/chat/limits";
+import type { TemplateExecutionMetadata } from "@/lib/templates/execution";
+import type { ChatTemplateWithVersionsDto } from "@/lib/templates/types";
 import { cn } from "@/lib/utils";
+
+export type ChatComposerHandle = {
+  readonly focus: () => void;
+  readonly openTemplates: () => void;
+};
 
 export function ChatComposer({
   autoFocus = true,
   className,
+  composerRef,
   disabled = false,
   disabledReason,
+  enableTemplates = false,
   footerStart,
   isBusy = false,
   isPreparing = false,
@@ -27,13 +48,18 @@ export function ChatComposer({
   onChange,
   onStop,
   onSubmit,
+  onTemplateSubmit,
   placeholder = "Ask eve anything...",
+  requestedTemplate,
+  templateContext,
   value,
 }: {
   readonly autoFocus?: boolean;
   readonly className?: string;
+  readonly composerRef?: Ref<ChatComposerHandle>;
   readonly disabled?: boolean;
   readonly disabledReason?: string;
+  readonly enableTemplates?: boolean;
   readonly footerStart?: ReactNode;
   readonly isBusy?: boolean;
   readonly isPreparing?: boolean;
@@ -41,15 +67,86 @@ export function ChatComposer({
   readonly onChange: (value: string) => void;
   readonly onStop?: () => void;
   readonly onSubmit: (value: string) => void | Promise<void>;
+  readonly onTemplateSubmit?: (
+    value: string,
+    meta?: TemplateExecutionMetadata,
+  ) => void | Promise<void>;
   readonly placeholder?: string;
+  readonly requestedTemplate?: {
+    readonly template: ChatTemplateWithVersionsDto;
+    readonly nonce: number;
+  } | null;
+  readonly templateContext?: Record<string, unknown>;
   readonly value: string;
 }) {
   const composerId = useId();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const pickerRef = useRef<TemplatePickerHandle>(null);
+  const openedBySlashRef = useRef(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerSearch, setPickerSearch] = useState("");
   const textareaDisabled = disabled || isPreparing;
   const trimmedValue = value.trim();
   const isOverMaxLength = getChatMessageLength(trimmedValue) > maxLength;
   const effectivePlaceholder = isBusy ? "Queue a prompt while eve is replying..." : placeholder;
+
+  useImperativeHandle(
+    composerRef,
+    () => ({
+      focus: () => textareaRef.current?.focus({ preventScroll: true }),
+      openTemplates: () => {
+        if (!enableTemplates || textareaDisabled) {
+          return;
+        }
+        openedBySlashRef.current = false;
+        setPickerOpen(true);
+        setPickerSearch("");
+      },
+    }),
+    [enableTemplates, textareaDisabled],
+  );
+
+  const handleValueChange = useCallback(
+    (nextValue: string) => {
+      onChange(nextValue);
+      if (!enableTemplates) {
+        return;
+      }
+      if (nextValue.startsWith("/") && !nextValue.includes("\n")) {
+        openedBySlashRef.current = true;
+        setPickerOpen(true);
+        setPickerSearch(nextValue.slice(1));
+      } else if (openedBySlashRef.current) {
+        openedBySlashRef.current = false;
+        setPickerOpen(false);
+        setPickerSearch("");
+      }
+    },
+    [enableTemplates, onChange],
+  );
+
+  const handleTemplateInsert = useCallback(
+    (text: string) => {
+      onChange(text);
+      setPickerSearch("");
+      window.requestAnimationFrame(() => {
+        textareaRef.current?.focus({ preventScroll: true });
+      });
+    },
+    [onChange],
+  );
+
+  const handleTemplateSend = useCallback(
+    async (text: string, meta?: TemplateExecutionMetadata) => {
+      setPickerSearch("");
+      if (onTemplateSubmit) {
+        await onTemplateSubmit(text, meta);
+        return;
+      }
+      await onSubmit(text);
+    },
+    [onSubmit, onTemplateSubmit],
+  );
 
   useEffect(() => {
     if (!autoFocus || textareaDisabled) {
@@ -82,23 +179,82 @@ export function ChatComposer({
 
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLTextAreaElement>) => {
+      if (pickerOpen) {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          openedBySlashRef.current = false;
+          setPickerOpen(false);
+          setPickerSearch("");
+          return;
+        }
+
+        if (event.key === "ArrowDown") {
+          event.preventDefault();
+          pickerRef.current?.moveSelection(1);
+          return;
+        }
+
+        if (event.key === "ArrowUp") {
+          event.preventDefault();
+          pickerRef.current?.moveSelection(-1);
+          return;
+        }
+
+        if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") {
+          event.preventDefault();
+          const selected = pickerRef.current?.selectActive() ?? false;
+          if (!selected && event.key === "Enter") {
+            openedBySlashRef.current = false;
+            setPickerOpen(false);
+            setPickerSearch("");
+            submitValue();
+          }
+          return;
+        }
+      }
+
       if (event.key === "Enter" && !event.shiftKey) {
         event.preventDefault();
         submitValue();
       }
     },
-    [submitValue],
+    [pickerOpen, submitValue],
   );
 
   const form = (
     <form
       className={cn(
-        "min-w-0 rounded-[14px] border border-border/80 bg-card/95 shadow-sm transition-colors focus-within:border-border focus-within:ring-[1px] focus-within:ring-foreground/5 dark:bg-muted/45 dark:focus-within:ring-white/5",
+        "relative min-w-0 rounded-[14px] border border-border/80 bg-card/95 shadow-sm transition-colors focus-within:border-border focus-within:ring-[1px] focus-within:ring-foreground/5 dark:bg-muted/45 dark:focus-within:ring-white/5",
         className,
       )}
       data-chat-composer
       onSubmit={handleSubmit}
     >
+      {enableTemplates ? (
+        <TemplatePicker
+          onClearSlashTrigger={() => {
+            if (value.startsWith("/")) {
+              openedBySlashRef.current = false;
+              onChange("");
+            }
+          }}
+          onInsert={handleTemplateInsert}
+          onOpenChange={(nextOpen) => {
+            setPickerOpen(nextOpen);
+            if (!nextOpen) {
+              openedBySlashRef.current = false;
+              setPickerSearch("");
+            }
+          }}
+          onSearchQueryChange={setPickerSearch}
+          onSend={handleTemplateSend}
+          open={pickerOpen}
+          pickerRef={pickerRef}
+          requestedTemplate={requestedTemplate}
+          searchQuery={pickerSearch}
+          templateContext={templateContext ?? {}}
+        />
+      ) : null}
       <label className="sr-only" htmlFor={composerId}>
         Message eve
       </label>
@@ -109,7 +265,7 @@ export function ChatComposer({
         disabled={textareaDisabled}
         id={composerId}
         maxLength={maxLength}
-        onChange={(event) => onChange(event.target.value)}
+        onChange={(event) => handleValueChange(event.target.value)}
         onKeyDown={handleKeyDown}
         placeholder={effectivePlaceholder}
         ref={textareaRef}
@@ -118,6 +274,28 @@ export function ChatComposer({
       />
       <div className="flex min-h-9 items-center justify-between gap-2 px-3 pt-1 pb-2 sm:gap-3 sm:px-4">
         <div className="-ml-2 flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+          {enableTemplates ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  aria-label="Insert template"
+                  className="size-7 shrink-0 text-muted-foreground hover:text-foreground"
+                  disabled={textareaDisabled}
+                  onClick={() => {
+                    openedBySlashRef.current = false;
+                    setPickerOpen((prev) => !prev);
+                    setPickerSearch("");
+                  }}
+                  size="icon-xs"
+                  type="button"
+                  variant="ghost"
+                >
+                  <LayoutTemplateIcon className="size-3.5" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="top">Templates (or type /)</TooltipContent>
+            </Tooltip>
+          ) : null}
           {footerStart ?? <span className="block h-8" />}
         </div>
         <div className="flex shrink-0 items-center">

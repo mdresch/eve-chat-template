@@ -6,19 +6,50 @@ import {
   ChevronRightIcon,
   CheckIcon,
   CopyIcon,
+  ExternalLinkIcon,
+  FileTextIcon,
+  GlobeIcon,
+  ImagesIcon,
+  InfoIcon,
+  KanbanIcon,
   Loader2Icon,
+  PanelRightOpenIcon,
+  PresentationIcon,
+  RotateCcwIcon,
+  TableIcon,
   XIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Markdown } from "@/components/chat/markdown";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { hasMarkdownTable } from "@/lib/canvas/markdown-table";
+import {
+  extractCanvasArtifactCard,
+  type CanvasArtifactCardData,
+  type WorkspaceArtifactKind,
+} from "@/lib/canvas/types";
+import {
+  getInitialInputFormValues,
+  parseInputFormResponseSummary,
+  parseInputFormSpec,
+  serializeInputFormResponse,
+  validateInputFormValues,
+  type InputFormValues,
+} from "@/lib/chat/input-forms";
+import {
+  buildVsCodeSandboxHref,
+  type TurnDetailsSummary,
+} from "@/lib/chat/safe-links";
 import { cn } from "@/lib/utils";
 
 const STREAM_TEXT_TICK_MS = 60;
 const STREAM_TEXT_CACHE_LIMIT = 40;
+const TOOL_OUTPUT_COLLAPSE_LINE_THRESHOLD = 30;
+const TOOL_OUTPUT_PREVIEW_LINES = 12;
 const streamingTextCache = new Map<string, string>();
 
 export type AgentInputResponse = {
@@ -29,21 +60,51 @@ export type AgentInputResponse = {
 
 export function AgentMessage({
   canRespond,
+  canRunAgain = false,
+  followUpSuggestions,
   isStreaming,
   message,
   onInputResponses,
+  onOpenArtifact,
+  onOpenScreenshotInBrowser,
+  onOpenScreenshotInMedia,
+  onPromoteTableToSheet,
+  onPromoteToDocument,
+  onRunAgain,
+  onSelectFollowUp,
+  sandboxContainerName = null,
+  turnDetails,
 }: {
   readonly canRespond: boolean;
+  readonly canRunAgain?: boolean;
+  readonly followUpSuggestions?: readonly string[];
   readonly isStreaming: boolean;
   readonly message: EveMessage;
   readonly onInputResponses: (responses: readonly AgentInputResponse[]) => void | Promise<void>;
+  readonly onOpenArtifact?: (artifactId: string) => void;
+  readonly onOpenScreenshotInBrowser?: (input: {
+    readonly sandboxId: string;
+    readonly dataUrl: string;
+  }) => void;
+  readonly onOpenScreenshotInMedia?: (input: {
+    readonly sandboxId: string;
+    readonly dataUrl: string;
+  }) => void;
+  readonly onPromoteTableToSheet?: (markdown: string) => void;
+  readonly onPromoteToDocument?: (markdown: string) => void;
+  readonly onRunAgain?: () => void;
+  readonly onSelectFollowUp?: (prompt: string) => void;
+  readonly sandboxContainerName?: string | null;
+  readonly turnDetails?: TurnDetailsSummary;
 }) {
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const lastTextIndex = message.parts.reduce(
     (last, part, index) => (part.type === "text" ? index : last),
     -1,
   );
   const isUser = message.role === "user";
   const messageText = extractMessageText(message);
+  const vsCodeHref = buildVsCodeSandboxHref(sandboxContainerName);
 
   return (
     <article
@@ -79,12 +140,142 @@ export function AgentMessage({
             lastTextIndex={lastTextIndex}
             messageId={message.id}
             onInputResponses={onInputResponses}
+            onOpenArtifact={onOpenArtifact}
+            onOpenScreenshotInBrowser={onOpenScreenshotInBrowser}
+            onOpenScreenshotInMedia={onOpenScreenshotInMedia}
             parts={message.parts}
             showCaret={isStreaming && message.role === "assistant"}
           />
           {!isStreaming && messageText ? (
             <div className="mt-1 flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
               <CopyMessageButton content={messageText} />
+              {onPromoteToDocument ? (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      aria-label="Open in Canvas"
+                      className="size-6 text-muted-foreground/60 hover:bg-muted/60 hover:text-foreground transition-all"
+                      onClick={() => onPromoteToDocument(messageText)}
+                      size="icon-xs"
+                      type="button"
+                      variant="ghost"
+                    >
+                      <PanelRightOpenIcon className="size-3.5" />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent side="top">Open in Canvas</TooltipContent>
+                </Tooltip>
+              ) : null}
+              {onPromoteTableToSheet && hasMarkdownTable(messageText) ? (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      aria-label="Open table in Sheet"
+                      className="size-6 text-muted-foreground/60 hover:bg-muted/60 hover:text-foreground transition-all"
+                      onClick={() => onPromoteTableToSheet(messageText)}
+                      size="icon-xs"
+                      type="button"
+                      variant="ghost"
+                    >
+                      <TableIcon className="size-3.5" />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent side="top">Open table in Sheet</TooltipContent>
+                </Tooltip>
+              ) : null}
+              {onRunAgain ? (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      aria-label="Run again"
+                      className="size-6 text-muted-foreground/60 hover:bg-muted/60 hover:text-foreground transition-all"
+                      disabled={!canRunAgain}
+                      onClick={onRunAgain}
+                      size="icon-xs"
+                      type="button"
+                      variant="ghost"
+                    >
+                      <RotateCcwIcon className="size-3.5" />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent side="top">Run again</TooltipContent>
+                </Tooltip>
+              ) : null}
+              {turnDetails ? (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      aria-label={detailsOpen ? "Hide details" : "See details"}
+                      className="size-6 text-muted-foreground/60 hover:bg-muted/60 hover:text-foreground transition-all"
+                      onClick={() => setDetailsOpen((prev) => !prev)}
+                      size="icon-xs"
+                      type="button"
+                      variant="ghost"
+                    >
+                      <InfoIcon className="size-3.5" />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent side="top">
+                    {detailsOpen ? "Hide details" : "See details"}
+                  </TooltipContent>
+                </Tooltip>
+              ) : null}
+              {vsCodeHref ? (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      asChild
+                      aria-label="Open in VS Code"
+                      className="size-6 text-muted-foreground/60 hover:bg-muted/60 hover:text-foreground transition-all"
+                      size="icon-xs"
+                      variant="ghost"
+                    >
+                      <a href={vsCodeHref}>
+                        <ExternalLinkIcon className="size-3.5" />
+                      </a>
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent side="top">Open in VS Code</TooltipContent>
+                </Tooltip>
+              ) : null}
+            </div>
+          ) : null}
+          {!isStreaming && detailsOpen && turnDetails ? (
+            <div className="mx-3 mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md border border-border/70 bg-muted/20 px-3 py-2 font-mono text-[11px] text-muted-foreground">
+              <span>turn: {turnDetails.turnId}</span>
+              <span>steps: {turnDetails.stepCount}</span>
+              <span>tools: {turnDetails.toolCount}</span>
+              {turnDetails.finishReason ? (
+                <span>finish: {turnDetails.finishReason}</span>
+              ) : null}
+              {turnDetails.inputTokens > 0 || turnDetails.outputTokens > 0 ? (
+                <span>
+                  tokens: {turnDetails.inputTokens} in / {turnDetails.outputTokens} out
+                  {turnDetails.cacheReadTokens > 0
+                    ? ` (${turnDetails.cacheReadTokens} cached)`
+                    : ""}
+                </span>
+              ) : null}
+              {turnDetails.costUsd > 0 ? (
+                <span>cost: ${turnDetails.costUsd.toFixed(4)}</span>
+              ) : null}
+            </div>
+          ) : null}
+          {!isStreaming &&
+          followUpSuggestions &&
+          followUpSuggestions.length > 0 &&
+          onSelectFollowUp ? (
+            <div className="mt-2 flex flex-wrap gap-1.5 px-3">
+              {followUpSuggestions.map((suggestion) => (
+                <button
+                  className="rounded-full border border-border/80 bg-muted/30 px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:border-foreground/30 hover:bg-muted hover:text-foreground"
+                  key={suggestion}
+                  onClick={() => onSelectFollowUp(suggestion)}
+                  type="button"
+                >
+                  {suggestion}
+                </button>
+              ))}
             </div>
           ) : null}
         </div>
@@ -185,6 +376,9 @@ function AgentMessageParts({
   lastTextIndex,
   messageId,
   onInputResponses,
+  onOpenArtifact,
+  onOpenScreenshotInBrowser,
+  onOpenScreenshotInMedia,
   parts,
   showCaret,
 }: {
@@ -193,6 +387,15 @@ function AgentMessageParts({
   readonly lastTextIndex: number;
   readonly messageId: string;
   readonly onInputResponses: (responses: readonly AgentInputResponse[]) => void | Promise<void>;
+  readonly onOpenArtifact?: (artifactId: string) => void;
+  readonly onOpenScreenshotInBrowser?: (input: {
+    readonly sandboxId: string;
+    readonly dataUrl: string;
+  }) => void;
+  readonly onOpenScreenshotInMedia?: (input: {
+    readonly sandboxId: string;
+    readonly dataUrl: string;
+  }) => void;
   readonly parts: readonly EveMessagePart[];
   readonly showCaret: boolean;
 }) {
@@ -215,6 +418,68 @@ function AgentMessageParts({
         parts={partsForGroup}
       />,
     );
+
+    for (const part of partsForGroup) {
+      if (
+        (part.toolName === "canvas_create_artifact" ||
+          part.toolName === "canvas_update_artifact") &&
+        part.state === "output-available"
+      ) {
+        const card = extractCanvasArtifactCard(part.output);
+        if (card) {
+          elements.push(
+            <CanvasArtifactCard
+              card={card}
+              key={`artifact-card:${part.toolCallId}`}
+              onOpen={onOpenArtifact}
+            />,
+          );
+        }
+      }
+
+      if (
+        part.toolName === "mxc_screenshot" &&
+        part.state === "output-available" &&
+        (onOpenScreenshotInBrowser || onOpenScreenshotInMedia) &&
+        part.output &&
+        typeof part.output === "object"
+      ) {
+        const out = part.output as { sandboxId?: unknown; dataUrl?: unknown };
+        if (
+          typeof out.sandboxId === "string" &&
+          typeof out.dataUrl === "string" &&
+          /^data:image\/(?:png|jpeg|webp);base64,/i.test(out.dataUrl)
+        ) {
+          const sandboxId = out.sandboxId;
+          const dataUrl = out.dataUrl;
+          elements.push(
+            <div className="my-2 flex flex-wrap items-center gap-1.5" key={`mxc-shot:${part.toolCallId}`}>
+              {onOpenScreenshotInBrowser ? (
+                <button
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border bg-card px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted/60"
+                  onClick={() => onOpenScreenshotInBrowser({ sandboxId, dataUrl })}
+                  type="button"
+                >
+                  <GlobeIcon className="size-3.5 text-muted-foreground" />
+                  Open in Browser ({sandboxId})
+                </button>
+              ) : null}
+              {onOpenScreenshotInMedia ? (
+                <button
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border bg-card px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted/60"
+                  onClick={() => onOpenScreenshotInMedia({ sandboxId, dataUrl })}
+                  type="button"
+                >
+                  <ImagesIcon className="size-3.5 text-muted-foreground" />
+                  Add to Media / Compare
+                </button>
+              ) : null}
+            </div>,
+          );
+        }
+      }
+    }
+
     pendingTools = [];
   };
 
@@ -297,7 +562,9 @@ function AssistantTextPart({
     // our own incremental reveal, so layering Streamdown's own per-word
     // animation on top double-animates already-incremental text and can
     // spiral into "Maximum update depth exceeded" under fast/long streams.
-    <Markdown caret={showVisibleCaret ? "block" : undefined}>{smoothedText}</Markdown>
+    <Markdown caret={showVisibleCaret ? "block" : undefined} isStreaming={showCaret}>
+      {smoothedText}
+    </Markdown>
   );
 }
 
@@ -455,6 +722,62 @@ function ReasoningPart({
         <Markdown>{text}</Markdown>
       </CollapsibleContent>
     </Collapsible>
+  );
+}
+
+const ARTIFACT_KIND_META: Record<
+  WorkspaceArtifactKind,
+  { readonly label: string; readonly Icon: typeof FileTextIcon }
+> = {
+  document: { label: "Doc", Icon: FileTextIcon },
+  sheet: { label: "Sheet", Icon: TableIcon },
+  slides: { label: "Slides", Icon: PresentationIcon },
+  board: { label: "Board", Icon: KanbanIcon },
+  media: { label: "Media", Icon: ImagesIcon },
+  browser: { label: "Browser", Icon: GlobeIcon },
+};
+
+function CanvasArtifactCard({
+  card,
+  onOpen,
+}: {
+  readonly card: CanvasArtifactCardData;
+  readonly onOpen?: (artifactId: string) => void;
+}) {
+  const meta = ARTIFACT_KIND_META[card.kind];
+  const Icon = meta.Icon;
+  return (
+    <button
+      className="my-2 flex w-full max-w-md cursor-pointer items-center gap-3 rounded-lg border border-border/80 bg-card px-3 py-2.5 text-left transition-colors hover:border-foreground/30 hover:bg-muted/40"
+      onClick={() => onOpen?.(card.artifactId)}
+      type="button"
+    >
+      <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-foreground">
+        <Icon className="size-4" />
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-1.5">
+          <span className="truncate text-xs font-semibold text-foreground">
+            {card.title}
+          </span>
+          <Badge className="px-1 py-0 text-[10px]" variant="secondary">
+            {meta.label}
+          </Badge>
+          <Badge className="px-1 py-0 font-mono text-[10px]" variant="outline">
+            v{card.versionNumber}
+          </Badge>
+        </div>
+        {card.summary ? (
+          <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+            {card.summary}
+          </p>
+        ) : null}
+      </div>
+      <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-muted-foreground">
+        <PanelRightOpenIcon className="size-3.5" />
+        Open
+      </span>
+    </button>
   );
 }
 
@@ -672,20 +995,42 @@ function ToolPayload({
   readonly tone?: "default" | "destructive";
   readonly value: unknown;
 }) {
+  const [expanded, setExpanded] = useState(false);
+
   if (value === undefined) {
     return null;
   }
 
+  const formatted = formatPayload(value);
+  const lines = formatted.split("\n");
+  const shouldCollapse =
+    tone !== "destructive" && lines.length > TOOL_OUTPUT_COLLAPSE_LINE_THRESHOLD;
+  const displayText =
+    shouldCollapse && !expanded
+      ? lines.slice(0, TOOL_OUTPUT_PREVIEW_LINES).join("\n")
+      : formatted;
+
   return (
     <div className="space-y-1">
-      <p className="text-[11px] text-muted-foreground">{label}</p>
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-[11px] text-muted-foreground">{label}</p>
+        {shouldCollapse ? (
+          <button
+            className="text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground"
+            onClick={() => setExpanded((prev) => !prev)}
+            type="button"
+          >
+            {expanded ? "Collapse" : `Show more (${lines.length} lines)`}
+          </button>
+        ) : null}
+      </div>
       <pre
         className={cn(
           "max-h-56 overflow-auto rounded bg-muted/30 p-2 font-mono text-[11px] leading-5 text-muted-foreground",
           tone === "destructive" ? "bg-destructive/10 text-destructive" : undefined,
         )}
       >
-        {formatPayload(value)}
+        {displayText}
       </pre>
     </div>
   );
@@ -702,6 +1047,14 @@ function InputRequestActions({
 }) {
   const [freeformText, setFreeformText] = useState("");
   const inputRequest = part.toolMetadata?.eve?.inputRequest;
+  const parsedForm = useMemo(
+    () => (inputRequest ? parseInputFormSpec(inputRequest.prompt) : null),
+    [inputRequest],
+  );
+  const [formValues, setFormValues] = useState<InputFormValues>(() =>
+    parsedForm ? getInitialInputFormValues(parsedForm.spec.fields) : {},
+  );
+  const [formTouched, setFormTouched] = useState(false);
 
   if (!inputRequest) {
     return null;
@@ -713,12 +1066,132 @@ function InputRequestActions({
   );
 
   if (inputResponse) {
+    const formSummary = parsedForm
+      ? parseInputFormResponseSummary(parsedForm.spec.fields, inputResponse.text)
+      : null;
+
+    if (formSummary) {
+      return (
+        <div className="space-y-1 rounded-md border border-border bg-background px-3 py-2 text-xs">
+          <p className="text-muted-foreground">Submitted:</p>
+          <dl className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+            {formSummary.map((item) => (
+              <div key={item.label}>
+                <dt className="text-[11px] text-muted-foreground">{item.label}</dt>
+                <dd className="font-medium text-foreground">{item.displayValue}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      );
+    }
+
     return (
       <div className="rounded-md border border-border bg-background px-3 py-2 text-sm">
         <span className="text-muted-foreground">Responded: </span>
         <span className="font-medium">
           {selectedOption?.label ?? inputResponse.text ?? inputResponse.optionId}
         </span>
+      </div>
+    );
+  }
+
+  if (parsedForm) {
+    const validation = validateInputFormValues(parsedForm.spec.fields, formValues);
+    const submitForm = () => {
+      setFormTouched(true);
+      if (!validation.valid || !canRespond) {
+        return;
+      }
+      const text = serializeInputFormResponse(parsedForm.spec.fields, formValues);
+      void onInputResponses([{ requestId: inputRequest.requestId, text }]);
+    };
+
+    return (
+      <div className="space-y-3 rounded-md border border-amber-500/30 bg-amber-500/5 p-3">
+        {parsedForm.promptText ? (
+          <p className="text-sm text-muted-foreground">{parsedForm.promptText}</p>
+        ) : null}
+        <div className="space-y-2.5">
+          {parsedForm.spec.fields.map((field) => {
+            const fieldError = formTouched ? validation.errors[field.name] : undefined;
+            const rawValue = formValues[field.name];
+            return (
+              <div className="space-y-1" key={field.name}>
+                <label className="flex items-center gap-1 text-xs font-medium text-foreground">
+                  <span>{field.label}</span>
+                  {field.required ? <span className="text-destructive">*</span> : null}
+                </label>
+                {field.kind === "multi-select" ? (
+                  <div className="flex flex-wrap gap-2">
+                    {field.options.map((opt) => {
+                      const selected = Array.isArray(rawValue) ? rawValue : [];
+                      const checked = selected.includes(opt.id);
+                      return (
+                        <label
+                          className={cn(
+                            "flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-xs transition-colors",
+                            checked
+                              ? "border-foreground/40 bg-muted text-foreground"
+                              : "border-border bg-background text-muted-foreground hover:text-foreground",
+                          )}
+                          key={opt.id}
+                        >
+                          <input
+                            checked={checked}
+                            disabled={!canRespond}
+                            onChange={(event) => {
+                              setFormValues((prev) => {
+                                const current = Array.isArray(prev[field.name])
+                                  ? (prev[field.name] as string[])
+                                  : [];
+                                const next = event.target.checked
+                                  ? [...current, opt.id]
+                                  : current.filter((id) => id !== opt.id);
+                                return { ...prev, [field.name]: next };
+                              });
+                            }}
+                            type="checkbox"
+                          />
+                          {opt.label}
+                        </label>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <Input
+                    disabled={!canRespond}
+                    max={field.kind === "number" ? field.max : undefined}
+                    maxLength={field.kind === "text" ? field.maxLength : undefined}
+                    min={field.kind === "number" ? field.min : undefined}
+                    minLength={field.kind === "text" ? field.minLength : undefined}
+                    onChange={(event) =>
+                      setFormValues((prev) => ({
+                        ...prev,
+                        [field.name]: event.target.value,
+                      }))
+                    }
+                    placeholder={field.kind === "text" ? field.placeholder : undefined}
+                    step={field.kind === "number" ? field.step : undefined}
+                    type={field.kind === "number" ? "number" : "text"}
+                    value={typeof rawValue === "string" ? rawValue : ""}
+                  />
+                )}
+                {fieldError ? (
+                  <p className="text-[11px] text-destructive">{fieldError}</p>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+        <Button
+          disabled={!canRespond || (formTouched && !validation.valid)}
+          onClick={submitForm}
+          size="sm"
+          type="button"
+        >
+          Submit
+        </Button>
       </div>
     );
   }
