@@ -1,6 +1,10 @@
 "use client";
 
-import { SLIDE_THEMES, isSafeSlideImageSrc } from "@/lib/canvas/slides-schema";
+import {
+  SLIDE_THEMES,
+  isSafeSlideImageSrc,
+  normalizeSlidesCanvasContent,
+} from "@/lib/canvas/slides-schema";
 import type { SlideBlock, SlidesCanvasContent } from "@/lib/canvas/types";
 
 export async function exportDeckToPptxBlob(
@@ -12,7 +16,8 @@ export async function exportDeckToPptxBlob(
   pptx.layout = "LAYOUT_16x9";
   pptx.title = deckTitle;
 
-  const theme = SLIDE_THEMES[content.theme.id] ?? SLIDE_THEMES["clean-light"];
+  const normalized = normalizeSlidesCanvasContent(content);
+  const theme = SLIDE_THEMES[normalized.theme.id] ?? SLIDE_THEMES["clean-light"];
 
   const renderBlock = (
     slide: ReturnType<typeof pptx.addSlide>,
@@ -147,7 +152,7 @@ export async function exportDeckToPptxBlob(
     }
   };
 
-  for (const item of content.slides) {
+  for (const item of normalized.slides) {
     const slide = pptx.addSlide();
     slide.background = { color: theme.bgHex };
 

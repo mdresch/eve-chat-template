@@ -47,6 +47,10 @@ export async function POST(
     const message = error instanceof Error ? error.message : "Failed to save chat events.";
     const status = message === "Chat not found." ? 404 : 500;
 
+    if (status !== 404) {
+      console.error("[api/chats/events] Failed to save chat events:", error);
+    }
+
     return NextResponse.json({ error: message }, { status });
   }
 

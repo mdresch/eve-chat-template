@@ -59,7 +59,14 @@ import {
   type CanvasClientContextPayload,
 } from "@/lib/canvas/types";
 import { getStreamEventSignature } from "@/lib/chat/event-merge";
-import { isStreamTurnBoundaryEvent } from "@/lib/chat/events";
+import {
+  CHAT_EVENT_HTTP_CHUNK_MAX_BYTES,
+  CHAT_EVENT_HTTP_CHUNK_MAX_ROWS,
+  chunkByCountAndBytes,
+  isStreamTurnBoundaryEvent,
+  resolveSnapshotDeltaStartIndex,
+  shouldResumeSavedChat,
+} from "@/lib/chat/events";
 import { getChatMessageLengthError } from "@/lib/chat/limits";
 import { isProvisionalChatId } from "@/lib/chat/provisional-chat";
 import { extractTurnDetailsMap } from "@/lib/chat/safe-links";
@@ -148,9 +155,50 @@ async function postChatSnapshot(
   chatId: string,
   events: readonly SessionStreamEvent[],
   session: ClientSessionState,
+  startIndex = 0,
 ) {
+  const totalEvents = startIndex + events.length;
+  const indexedEntries: ChatEventBatchEntry[] = events.map((event, offset) => ({
+    event,
+    eventIndex: startIndex + offset,
+  }));
+  const chunks = chunkByCountAndBytes(indexedEntries, {
+    maxItems: CHAT_EVENT_HTTP_CHUNK_MAX_ROWS,
+    maxBytes: CHAT_EVENT_HTTP_CHUNK_MAX_BYTES,
+    estimateBytes: (entry) => JSON.stringify(entry.event).length + 64,
+  });
+
+  if (chunks.length === 0) {
+    const response = await fetch(`/api/chats/${chatId}/snapshot`, {
+      body: JSON.stringify({
+        events: [],
+        session,
+        startIndex: totalEvents,
+        totalEvents,
+      }),
+      headers: { "Content-Type": "application/json" },
+      method: "POST",
+      signal: AbortSignal.timeout(CHAT_PERSIST_TIMEOUT_MS),
+    });
+
+    if (!response.ok) {
+      throw new Error(await readResponseError(response));
+    }
+    return;
+  }
+
+  for (let i = 0; i < chunks.length - 1; i += 1) {
+    await postChatEvents(chatId, chunks[i]!);
+  }
+
+  const lastChunk = chunks[chunks.length - 1]!;
   const response = await fetch(`/api/chats/${chatId}/snapshot`, {
-    body: JSON.stringify({ events, session }),
+    body: JSON.stringify({
+      events: lastChunk.map((entry) => entry.event),
+      session,
+      startIndex: lastChunk[0]!.eventIndex,
+      totalEvents,
+    }),
     headers: { "Content-Type": "application/json" },
     method: "POST",
     signal: AbortSignal.timeout(CHAT_PERSIST_TIMEOUT_MS),
@@ -248,6 +296,16 @@ export function AgentChatSession({
   const activeChatIdRef = useRef(resolvedRealChatId);
   const currentTitleRef = useRef(activeChat?.title ?? "New chat");
   const eventIndexRef = useRef(activeChat?.events.length ?? 0);
+  const lastConfirmedSnapshotRef = useRef<{
+    count: number;
+    tailSignature: string | null;
+  }>({
+    count: activeChat?.events.length ?? 0,
+    tailSignature:
+      activeChat && activeChat.events.length > 0
+        ? getStreamEventSignature(activeChat.events[activeChat.events.length - 1]!)
+        : null,
+  });
   const seenEventKeysRef = useRef<Set<string>>(
     new Set((activeChat?.events ?? []).map(getStreamEventSignature)),
   );
@@ -428,7 +486,28 @@ export function AgentChatSession({
       }
 
       try {
-        await postChatSnapshot(targetChatId, snapshot.events, snapshot.session);
+        const startIndex = resolveSnapshotDeltaStartIndex(
+          snapshot.events,
+          lastConfirmedSnapshotRef.current,
+          getStreamEventSignature,
+        );
+        const deltaEvents =
+          startIndex > 0 ? snapshot.events.slice(startIndex) : snapshot.events;
+        await postChatSnapshot(
+          targetChatId,
+          deltaEvents,
+          snapshot.session,
+          startIndex,
+        );
+        lastConfirmedSnapshotRef.current = {
+          count: snapshot.events.length,
+          tailSignature:
+            snapshot.events.length > 0
+              ? getStreamEventSignature(
+                  snapshot.events[snapshot.events.length - 1]!,
+                )
+              : null,
+        };
         eventIndexRef.current = snapshot.events.length;
         latestSessionRef.current = snapshot.session;
         lastPersistedSessionIdRef.current = snapshot.session.sessionId;
@@ -510,7 +589,7 @@ export function AgentChatSession({
     },
     onSessionChange: handleSessionChange,
     optimistic: true,
-    resume: Boolean(activeChat?.session?.sessionId),
+    resume: shouldResumeSavedChat(activeChat),
   });
 
   useEffect(() => {
@@ -835,6 +914,7 @@ export function AgentChatSession({
     activeChatIdRef.current = null;
     currentTitleRef.current = "New chat";
     eventIndexRef.current = 0;
+    lastConfirmedSnapshotRef.current = { count: 0, tailSignature: null };
     seenEventKeysRef.current = new Set();
     callNamesRef.current = new Map();
     pendingEventBatchRef.current = [];

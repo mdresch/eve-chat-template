@@ -82,7 +82,8 @@ export const SLIDE_THEME_LIST: readonly SlideThemePalette[] = [
   SLIDE_THEMES["accent-blue"],
 ];
 
-export function isSafeSlideImageSrc(src: string): boolean {
+export function isSafeSlideImageSrc(src: unknown): boolean {
+  if (typeof src !== "string") return false;
   const trimmed = src.trim();
   if (!trimmed) return false;
 
@@ -98,16 +99,173 @@ export function isSafeSlideImageSrc(src: string): boolean {
   }
 }
 
-function sanitizeSlideBlocks(blocks: readonly SlideBlock[]): SlideBlock[] {
-  return blocks.map((block) => {
-    if (block.type === "image") {
-      return {
-        ...block,
-        src: isSafeSlideImageSrc(block.src) ? block.src.trim() : "",
-      };
+function asBlockText(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  return "";
+}
+
+function asMetricItem(raw: Record<string, unknown>): {
+  readonly label: string;
+  readonly value: string;
+  readonly delta?: string;
+} {
+  const label = asBlockText(raw.label ?? raw.name ?? raw.title);
+  const value = asBlockText(raw.value ?? raw.metric ?? "");
+  const delta = typeof raw.delta === "string" && raw.delta.length > 0 ? raw.delta : undefined;
+  return {
+    label,
+    value,
+    ...(delta !== undefined ? { delta } : {}),
+  };
+}
+
+/**
+ * Normalizes LLM-authored or legacy slide blocks into canonical `SlideBlock`
+ * shapes so UI rendering and PPTX export never encounter missing fields.
+ * Consecutive singular `metric` / `kpi` blocks are grouped into one `metrics` block.
+ */
+export function normalizeSlideBlocks(
+  rawBlocks: readonly unknown[],
+  slideIndex = 0,
+): SlideBlock[] {
+  const normalized: SlideBlock[] = [];
+  let pendingMetrics: Array<{ readonly label: string; readonly value: string; readonly delta?: string }> = [];
+  let pendingMetricsId: string | null = null;
+
+  const flushMetrics = () => {
+    if (pendingMetrics.length === 0) return;
+    normalized.push({
+      id: pendingMetricsId ?? `b-${slideIndex + 1}-${normalized.length + 1}`,
+      type: "metrics",
+      items: pendingMetrics,
+    });
+    pendingMetrics = [];
+    pendingMetricsId = null;
+  };
+
+  for (let blockIdx = 0; blockIdx < rawBlocks.length; blockIdx += 1) {
+    const raw = rawBlocks[blockIdx];
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      continue;
     }
-    return block;
-  });
+    const rec = raw as Record<string, unknown>;
+    const rawType = typeof rec.type === "string" ? rec.type.trim().toLowerCase() : "text";
+    const id =
+      typeof rec.id === "string" && rec.id.trim().length > 0
+        ? rec.id.trim()
+        : `b-${slideIndex + 1}-${blockIdx + 1}`;
+
+    if (rawType === "metric" || rawType === "kpi") {
+      if (pendingMetricsId === null) {
+        pendingMetricsId = id;
+      }
+      pendingMetrics.push(asMetricItem(rec));
+      continue;
+    }
+
+    flushMetrics();
+
+    if (rawType === "metrics") {
+      const items = Array.isArray(rec.items)
+        ? rec.items
+            .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object" && !Array.isArray(item)))
+            .map(asMetricItem)
+        : [];
+      normalized.push({ id, type: "metrics", items });
+    } else if (rawType === "bullets" || rawType === "list") {
+      const items = Array.isArray(rec.items)
+        ? rec.items.map((item) => asBlockText(item)).filter((item) => item.length > 0)
+        : typeof rec.content === "string"
+          ? rec.content
+              .split(/\r?\n/)
+              .map((line) => line.replace(/^[-*•]\s*/, "").trim())
+              .filter(Boolean)
+          : [];
+      normalized.push({ id, type: "bullets", items });
+    } else if (rawType === "table") {
+      const headers = Array.isArray(rec.headers)
+        ? rec.headers.map((h) => asBlockText(h))
+        : [];
+      const rows = Array.isArray(rec.rows)
+        ? rec.rows.map((row) =>
+            Array.isArray(row) ? row.map((cell) => asBlockText(cell)) : [],
+          )
+        : [];
+      normalized.push({ id, type: "table", headers, rows });
+    } else if (rawType === "image") {
+      const safeSrc = isSafeSlideImageSrc(rec.src) ? (rec.src as string).trim() : "";
+      normalized.push({
+        id,
+        type: "image",
+        src: safeSrc,
+        ...(typeof rec.alt === "string" ? { alt: rec.alt } : {}),
+      });
+    } else if (
+      rawType === "text" ||
+      rawType === "column" ||
+      rawType === "paragraph" ||
+      rawType === "body" ||
+      rawType === "markdown" ||
+      rawType === "quote" ||
+      rawType === "callout"
+    ) {
+      normalized.push({
+        id,
+        type: "text",
+        markdown: asBlockText(rec.markdown ?? rec.content ?? rec.text),
+      });
+    } else {
+      const fallbackText = asBlockText(rec.markdown ?? rec.content ?? rec.text);
+      const labelValueText =
+        !fallbackText && (rec.label !== undefined || rec.value !== undefined)
+          ? [asBlockText(rec.label), asBlockText(rec.value)].filter(Boolean).join(": ")
+          : fallbackText;
+      normalized.push({
+        id,
+        type: "text",
+        markdown: labelValueText,
+      });
+    }
+  }
+
+  flushMetrics();
+  return normalized;
+}
+
+export function normalizeSlidesCanvasContent(
+  content: SlidesCanvasContent,
+): SlidesCanvasContent {
+  const slides = Array.isArray(content.slides)
+    ? content.slides.map((slide, slideIdx) => ({
+        ...slide,
+        id:
+          typeof slide.id === "string" && slide.id.trim().length > 0
+            ? slide.id.trim()
+            : `slide-${slideIdx + 1}`,
+        title: typeof slide.title === "string" ? slide.title : "",
+        blocks: normalizeSlideBlocks(
+          Array.isArray(slide.blocks) ? slide.blocks : [],
+          slideIdx,
+        ),
+      }))
+    : [];
+  const themeId =
+    content.theme?.id && content.theme.id in SLIDE_THEMES
+      ? content.theme.id
+      : "clean-light";
+  return {
+    kind: "slides",
+    theme: {
+      id: themeId,
+      ...(typeof content.theme?.font === "string" ? { font: content.theme.font } : {}),
+    },
+    slides,
+  };
+}
+
+function sanitizeSlideBlocks(blocks: readonly SlideBlock[]): SlideBlock[] {
+  return normalizeSlideBlocks(blocks);
 }
 
 function makeId(prefix: string): string {

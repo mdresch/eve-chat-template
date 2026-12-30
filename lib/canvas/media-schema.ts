@@ -44,9 +44,10 @@ export type MediaPatchOp =
  * - Explicitly blocks data:image/svg+xml, javascript:, file:, blob:, and http:
  */
 export function isSafeMediaSrc(
-  src: string,
+  src: unknown,
   options?: { readonly maxInlineBytes?: number },
 ): boolean {
+  if (typeof src !== "string") return false;
   const trimmed = src.trim();
   if (!trimmed) return false;
 
@@ -91,8 +92,8 @@ export function sanitizeMediaAnnotation(
 ): MediaAnnotation {
   return {
     ...annotation,
-    label: annotation.label.trim() || "Note",
-    note: annotation.note.trim(),
+    label: (typeof annotation.label === "string" ? annotation.label.trim() : "") || "Note",
+    note: typeof annotation.note === "string" ? annotation.note.trim() : "",
     ...(annotation.x !== undefined ? { x: clampUnit(annotation.x) } : {}),
     ...(annotation.y !== undefined ? { y: clampUnit(annotation.y) } : {}),
     ...(annotation.width !== undefined

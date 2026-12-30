@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ArrowDownIcon,
   ArrowLeftIcon,
@@ -46,6 +46,7 @@ import {
   createDefaultSlide,
   createDefaultSlideBlock,
   isSafeSlideImageSrc,
+  normalizeSlidesCanvasContent,
   summarizeSlideForContext,
   type SlideThemeId,
 } from "@/lib/canvas/slides-schema";
@@ -83,7 +84,10 @@ export default function SlidesEditor({
   onCrossArtifactAction,
   onSelectionChange,
 }: CanvasEditorProps) {
-  const content = activeVersion.content as SlidesCanvasContent;
+  const content = useMemo(
+    () => normalizeSlidesCanvasContent(activeVersion.content as SlidesCanvasContent),
+    [activeVersion.content],
+  );
   const [activeSlideId, setActiveSlideId] = useState(
     content.slides[0]?.id ?? "",
   );
@@ -881,13 +885,13 @@ function SlideBlockEditor({
             + Add row
           </button>
         </div>
-      ) : (
+      ) : block.type === "image" ? (
         <div className="space-y-2">
           <Input
             className="h-7 bg-background text-xs text-foreground"
             onChange={(e) => onChange({ ...block, src: e.target.value })}
             placeholder="https://... or PNG/JPEG/WEBP data URL"
-            value={block.src}
+            value={block.src ?? ""}
           />
           {block.src && isSafeSlideImageSrc(block.src) ? (
             <img
@@ -901,7 +905,7 @@ function SlideBlockEditor({
             </p>
           ) : null}
         </div>
-      )}
+      ) : null}
     </div>
   );
 }
@@ -1007,7 +1011,7 @@ function SlideReadOnlyView({
                   ))}
                 </tbody>
               </table>
-            ) : isSafeSlideImageSrc(block.src) ? (
+            ) : block.type === "image" && isSafeSlideImageSrc(block.src) ? (
               <img
                 alt={block.alt || "Slide visual"}
                 className="max-h-64 w-full object-contain"

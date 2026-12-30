@@ -75,7 +75,8 @@ export type BoardPatchOp =
   | { readonly op: "reorderColumns"; readonly columnIds: readonly string[] }
   | { readonly op: "setView"; readonly view: BoardViewMode };
 
-export function isSafeExternalRefUrl(url: string): boolean {
+export function isSafeExternalRefUrl(url: unknown): boolean {
+  if (typeof url !== "string") return false;
   const trimmed = url.trim();
   if (!trimmed) return false;
   try {

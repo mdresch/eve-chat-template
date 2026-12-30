@@ -2,6 +2,9 @@ import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, gte, lt, or, sql } from "drizzle-orm";
 import type { ClientSessionState, SessionStreamEvent } from "eve/client";
 import {
+  CHAT_EVENT_DB_CHUNK_MAX_BYTES,
+  CHAT_EVENT_DB_CHUNK_MAX_ROWS,
+  chunkByCountAndBytes,
   isChatTurnSettledEvent,
   isV27SessionStreamEvent,
 } from "@/lib/chat/events";
@@ -475,6 +478,41 @@ export async function saveChatSessionState({
     .where(and(eq(chat.id, chatId), eq(chat.userId, userId)));
 }
 
+async function upsertChatEventRows(
+  chatId: string,
+  entries: readonly {
+    readonly event: SessionStreamEvent;
+    readonly eventIndex: number;
+  }[],
+) {
+  if (entries.length === 0) {
+    return;
+  }
+
+  const chunks = chunkByCountAndBytes(entries, {
+    maxItems: CHAT_EVENT_DB_CHUNK_MAX_ROWS,
+    maxBytes: CHAT_EVENT_DB_CHUNK_MAX_BYTES,
+    estimateBytes: (entry) => JSON.stringify(entry.event).length + 128,
+  });
+
+  for (const chunk of chunks) {
+    await db
+      .insert(chatEvent)
+      .values(
+        chunk.map(({ event, eventIndex }) => ({
+          chatId,
+          event,
+          eventIndex,
+          id: randomUUID(),
+        })),
+      )
+      .onConflictDoUpdate({
+        set: { event: sql`excluded.event` },
+        target: [chatEvent.chatId, chatEvent.eventIndex],
+      });
+  }
+}
+
 // Called with a debounced/batched buffer of stream deltas from the client
 // (see persistStreamEvent in agent-chat.tsx) so a single turn's worth of
 // token-level events doesn't turn into one DB round trip per token.
@@ -508,20 +546,7 @@ export async function appendChatEvents({
   }
 
   if (events.length > 0) {
-    await db
-      .insert(chatEvent)
-      .values(
-        events.map(({ event, eventIndex }) => ({
-          chatId,
-          event,
-          eventIndex,
-          id: randomUUID(),
-        })),
-      )
-      .onConflictDoUpdate({
-        set: { event: sql`excluded.event` },
-        target: [chatEvent.chatId, chatEvent.eventIndex],
-      });
+    await upsertChatEventRows(chatId, events);
   }
 
   if (session?.sessionId) {
@@ -536,11 +561,15 @@ export async function saveChatSnapshot({
   chatId,
   events,
   session,
+  startIndex = 0,
+  totalEvents,
   userId,
 }: {
   readonly chatId: string;
   readonly events: readonly SessionStreamEvent[];
   readonly session: ClientSessionState;
+  readonly startIndex?: number;
+  readonly totalEvents?: number;
   readonly userId: string;
 }) {
   const [ownedChat] = await db
@@ -553,26 +582,30 @@ export async function saveChatSnapshot({
     throw new Error("Chat not found.");
   }
 
+  const safeStartIndex =
+    Number.isInteger(startIndex) && startIndex >= 0 ? startIndex : 0;
+  const expectedTotal =
+    typeof totalEvents === "number" &&
+    Number.isInteger(totalEvents) &&
+    totalEvents >= safeStartIndex + events.length
+      ? totalEvents
+      : safeStartIndex + events.length;
+
   if (events.length > 0) {
-    await db
-      .insert(chatEvent)
-      .values(
-        events.map((event, eventIndex) => ({
-          chatId,
-          event,
-          eventIndex,
-          id: randomUUID(),
-        })),
-      )
-      .onConflictDoUpdate({
-        set: { event: sql`excluded.event` },
-        target: [chatEvent.chatId, chatEvent.eventIndex],
-      });
+    await upsertChatEventRows(
+      chatId,
+      events.map((event, offset) => ({
+        event,
+        eventIndex: safeStartIndex + offset,
+      })),
+    );
   }
 
   await db
     .delete(chatEvent)
-    .where(and(eq(chatEvent.chatId, chatId), gte(chatEvent.eventIndex, events.length)));
+    .where(
+      and(eq(chatEvent.chatId, chatId), gte(chatEvent.eventIndex, expectedTotal)),
+    );
 
   await db
     .update(chat)

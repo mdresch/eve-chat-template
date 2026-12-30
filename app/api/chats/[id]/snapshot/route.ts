@@ -22,22 +22,45 @@ export async function POST(
   const body = (await request.json().catch(() => null)) as {
     readonly events?: readonly SessionStreamEvent[];
     readonly session?: ClientSessionState;
+    readonly startIndex?: number;
+    readonly totalEvents?: number;
   } | null;
 
   if (!body?.session) {
     return NextResponse.json({ error: "Missing session state." }, { status: 400 });
   }
 
+  const events = body.events ?? [];
+  const startIndex = body.startIndex;
+  const totalEvents = body.totalEvents;
+
+  if (startIndex !== undefined && (!Number.isInteger(startIndex) || startIndex < 0)) {
+    return NextResponse.json({ error: "Invalid startIndex." }, { status: 400 });
+  }
+
+  if (
+    totalEvents !== undefined &&
+    (!Number.isInteger(totalEvents) || totalEvents < (startIndex ?? 0) + events.length)
+  ) {
+    return NextResponse.json({ error: "Invalid totalEvents." }, { status: 400 });
+  }
+
   try {
     await saveChatSnapshot({
       chatId,
-      events: body.events ?? [],
+      events,
       session: body.session,
+      startIndex,
+      totalEvents,
       userId: viewer.id,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Failed to save chat snapshot.";
     const status = message === "Chat not found." ? 404 : 500;
+
+    if (status !== 404) {
+      console.error("[api/chats/snapshot] Failed to save chat snapshot:", error);
+    }
 
     return NextResponse.json({ error: message }, { status });
   }

@@ -1,3 +1,5 @@
+import { normalizeSlideBlocks } from "./slides-schema.ts";
+
 export const WORKSPACE_ARTIFACT_KINDS = [
   "document",
   "sheet",
@@ -821,18 +823,7 @@ export function normalizeArtifactContentInput(
               ? (rawSlide.layout as SlideLayout)
               : "content";
           const blocks = Array.isArray(rawSlide.blocks)
-            ? rawSlide.blocks
-                .map((rawBlock, blockIdx) => {
-                  if (!isPlainObject(rawBlock) || typeof rawBlock.type !== "string") {
-                    return null;
-                  }
-                  const id =
-                    typeof rawBlock.id === "string" && rawBlock.id.trim().length > 0
-                      ? rawBlock.id.trim()
-                      : `b-${slideIdx + 1}-${blockIdx + 1}`;
-                  return { ...rawBlock, id };
-                })
-                .filter((b): b is Record<string, unknown> & { id: string } => b !== null)
+            ? normalizeSlideBlocks(rawSlide.blocks, slideIdx)
             : [];
           return {
             ...rawSlide,

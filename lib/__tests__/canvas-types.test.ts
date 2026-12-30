@@ -1,5 +1,12 @@
 import assert from "node:assert/strict";
 import test, { describe } from "node:test";
+import { isSafeExternalRefUrl } from "../canvas/board-schema.ts";
+import { isSafeMediaSrc } from "../canvas/media-schema.ts";
+import {
+  isSafeSlideImageSrc,
+  normalizeSlideBlocks,
+  normalizeSlidesCanvasContent,
+} from "../canvas/slides-schema.ts";
 import {
   WORKSPACE_ARTIFACT_KINDS,
   buildCanvasClientContext,
@@ -198,6 +205,67 @@ describe("lib/canvas/types", () => {
       const schemaText = describeArtifactContentSchema(kind);
       assert.ok(schemaText.includes(`"kind":"${kind}"`));
       assert.equal(isValidArtifactContent(JSON.parse(schemaText), kind), true);
+    }
+  });
+
+  test("guards non-string URLs and normalizes LLM/legacy slide blocks", () => {
+    assert.equal(isSafeSlideImageSrc(undefined as unknown as string), false);
+    assert.equal(isSafeSlideImageSrc(null), false);
+    assert.equal(isSafeMediaSrc(undefined as unknown as string), false);
+    assert.equal(isSafeMediaSrc(null), false);
+    assert.equal(isSafeExternalRefUrl(undefined as unknown as string), false);
+    assert.equal(isSafeExternalRefUrl(null), false);
+
+    const blocks = normalizeSlideBlocks(
+      [
+        { id: "b-1-1", type: "text", content: "Presented by: [Name]" },
+        { id: "b-3-1", type: "column", content: "Current State" },
+        { id: "b-4-1", type: "metric", label: "Revenue", value: "+25%" },
+        { id: "b-4-2", type: "metric", label: "Cost", value: "-15%" },
+        { id: "b-4-3", type: "kpi", label: "NPS", value: "72", delta: "+4" },
+        { id: "b-img", type: "image" },
+        { id: "b-unk", type: "callout", text: "Note" },
+        { id: "b-kv", type: "custom", label: "Owner", value: "PMO" },
+      ],
+      0,
+    );
+
+    assert.deepEqual(blocks, [
+      { id: "b-1-1", type: "text", markdown: "Presented by: [Name]" },
+      { id: "b-3-1", type: "text", markdown: "Current State" },
+      {
+        id: "b-4-1",
+        type: "metrics",
+        items: [
+          { label: "Revenue", value: "+25%" },
+          { label: "Cost", value: "-15%" },
+          { label: "NPS", value: "72", delta: "+4" },
+        ],
+      },
+      { id: "b-img", type: "image", src: "" },
+      { id: "b-unk", type: "text", markdown: "Note" },
+      { id: "b-kv", type: "text", markdown: "Owner: PMO" },
+    ]);
+
+    const normalized = normalizeSlidesCanvasContent({
+      kind: "slides",
+      theme: { id: "accent-blue" },
+      slides: [
+        {
+          id: "slide-4",
+          layout: "metrics",
+          title: "Impact",
+          blocks: [
+            { id: "m1", type: "metric", label: "Revenue", value: "+25%" },
+            { id: "m2", type: "metric", label: "Margin", value: "+5pp" },
+          ] as unknown as SlidesCanvasContent["slides"][number]["blocks"],
+        },
+      ],
+    });
+    assert.equal(normalized.slides[0]!.blocks.length, 1);
+    assert.equal(normalized.slides[0]!.blocks[0]!.type, "metrics");
+    if (normalized.slides[0]!.blocks[0]!.type === "metrics") {
+      assert.equal(normalized.slides[0]!.blocks[0]!.items.length, 2);
     }
   });
 });
