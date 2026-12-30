@@ -1,7 +1,6 @@
 {
   "name": "eve-chat-template",
   "version": "0.0.0",
-  "type": "module",
   "packageManager": "pnpm@10.12.4",
   "imports": {
     "#*": "./agent/*",

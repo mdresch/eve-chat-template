@@ -38,7 +38,7 @@ export async function resolveMxcConfig(): Promise<UserSandboxPreferenceSummary> 
 
 export function getMxcRepoRoot(repoOverride?: string | null): string {
   const configured = repoOverride?.trim() || process.env.MXC_REPO_ROOT?.trim();
-  if (configured && existsSync(configured)) {
+  if (configured && existsSync(/* turbopackIgnore: true */ configured)) {
     return configured;
   }
   const candidates = [
@@ -46,11 +46,11 @@ export function getMxcRepoRoot(repoOverride?: string | null): string {
     "D:\\Source\\repos\\mxc",
   ];
   for (const candidate of candidates) {
-    if (existsSync(candidate)) {
+    if (existsSync(/* turbopackIgnore: true */ candidate)) {
       return candidate;
     }
   }
-  return process.cwd();
+  return /* turbopackIgnore: true */ process.cwd();
 }
 
 export function getRemoteMxcRepoRoot(repoOverride?: string | null): string {
@@ -71,16 +71,19 @@ export function getRemoteMxcExecPath(repoOverride?: string | null): string {
 }
 
 export function getMxcExecPath(repoOverride?: string | null): string {
-  if (process.env.MXC_EXEC_PATH && existsSync(process.env.MXC_EXEC_PATH)) {
+  if (
+    process.env.MXC_EXEC_PATH &&
+    existsSync(/* turbopackIgnore: true */ process.env.MXC_EXEC_PATH)
+  ) {
     return process.env.MXC_EXEC_PATH;
   }
   const repo = getMxcRepoRoot(repoOverride);
-  const debugPath = join(repo, "src", "target", "debug", "wxc-exec.exe");
-  if (existsSync(debugPath)) {
+  const debugPath = join(/* turbopackIgnore: true */ repo, "src", "target", "debug", "wxc-exec.exe");
+  if (existsSync(/* turbopackIgnore: true */ debugPath)) {
     return debugPath;
   }
-  const releasePath = join(repo, "target", "release", "wxc.exe");
-  if (existsSync(releasePath)) {
+  const releasePath = join(/* turbopackIgnore: true */ repo, "target", "release", "wxc.exe");
+  if (existsSync(/* turbopackIgnore: true */ releasePath)) {
     return releasePath;
   }
   return debugPath;
@@ -88,8 +91,8 @@ export function getMxcExecPath(repoOverride?: string | null): string {
 
 export function getExecTemplatePath(repoOverride?: string | null): string {
   const repo = getMxcRepoRoot(repoOverride);
-  const templatePath = join(repo, "exec.json");
-  if (existsSync(templatePath)) {
+  const templatePath = join(/* turbopackIgnore: true */ repo, "exec.json");
+  if (existsSync(/* turbopackIgnore: true */ templatePath)) {
     return templatePath;
   }
   const fallback = join(tmpdir(), "mxc-exec-template.json");
