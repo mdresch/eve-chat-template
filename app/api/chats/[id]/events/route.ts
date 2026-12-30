@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import type { SessionStreamEvent } from "eve/client";
+import type { ClientSessionState, SessionStreamEvent } from "eve/client";
 import { appendChatEvents } from "@/lib/db/queries";
 import { getServerViewer } from "@/lib/session";
 
@@ -28,10 +28,12 @@ export async function POST(
   const { id: chatId } = await params;
   const body = (await request.json().catch(() => null)) as {
     readonly events?: readonly ChatEventBatchEntry[];
+    readonly session?: ClientSessionState;
   } | null;
   const events = body?.events ?? [];
+  const session = body?.session;
 
-  if (events.length === 0) {
+  if (events.length === 0 && !session?.sessionId) {
     return NextResponse.json({ ok: true });
   }
 
@@ -40,7 +42,7 @@ export async function POST(
   }
 
   try {
-    await appendChatEvents({ chatId, events, userId: viewer.id });
+    await appendChatEvents({ chatId, events, session, userId: viewer.id });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Failed to save chat events.";
     const status = message === "Chat not found." ? 404 : 500;

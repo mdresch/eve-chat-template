@@ -481,6 +481,7 @@ export async function saveChatSessionState({
 export async function appendChatEvents({
   chatId,
   events,
+  session,
   userId,
 }: {
   readonly chatId: string;
@@ -488,9 +489,11 @@ export async function appendChatEvents({
     readonly event: SessionStreamEvent;
     readonly eventIndex: number;
   }[];
+  readonly session?: ClientSessionState;
   readonly userId: string;
 }) {
-  if (events.length === 0) {
+  const hasSession = Boolean(session?.sessionId);
+  if (events.length === 0 && !hasSession) {
     return;
   }
 
@@ -504,20 +507,29 @@ export async function appendChatEvents({
     throw new Error("Chat not found.");
   }
 
-  await db
-    .insert(chatEvent)
-    .values(
-      events.map(({ event, eventIndex }) => ({
-        chatId,
-        event,
-        eventIndex,
-        id: randomUUID(),
-      })),
-    )
-    .onConflictDoUpdate({
-      set: { event: sql`excluded.event` },
-      target: [chatEvent.chatId, chatEvent.eventIndex],
-    });
+  if (events.length > 0) {
+    await db
+      .insert(chatEvent)
+      .values(
+        events.map(({ event, eventIndex }) => ({
+          chatId,
+          event,
+          eventIndex,
+          id: randomUUID(),
+        })),
+      )
+      .onConflictDoUpdate({
+        set: { event: sql`excluded.event` },
+        target: [chatEvent.chatId, chatEvent.eventIndex],
+      });
+  }
+
+  if (session?.sessionId) {
+    await db
+      .update(chat)
+      .set({ eveSession: session })
+      .where(and(eq(chat.id, chatId), eq(chat.userId, userId)));
+  }
 }
 
 export async function saveChatSnapshot({

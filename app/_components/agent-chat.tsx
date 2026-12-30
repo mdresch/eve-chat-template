@@ -30,7 +30,6 @@ import {
   clearChatPendingMessageAction,
   createChatAction,
   markChatPendingMessageAction,
-  saveChatSessionStateAction,
 } from "@/app/actions/chat";
 import {
   useChatShell,
@@ -107,7 +106,7 @@ const IDLE_CONTROLLER_STATUS: AgentChatControllerStatus = {
 };
 
 const THINKING_EXIT_DURATION_MS = 180;
-const EVENT_FLUSH_DEBOUNCE_MS = 250;
+const EVENT_FLUSH_DEBOUNCE_MS = 500;
 const EVENT_FLUSH_MAX_BATCH = 25;
 const STREAM_IDLE_TIMEOUT_MS = 120_000;
 const LIVE_STREAM_WATCHDOG_POLL_MS = 5_000;
@@ -128,9 +127,13 @@ type ChatEventBatchEntry = {
 async function postChatEvents(
   chatId: string,
   events: readonly ChatEventBatchEntry[],
+  session?: ClientSessionState,
 ) {
   const response = await fetch(`/api/chats/${chatId}/events`, {
-    body: JSON.stringify({ events }),
+    body: JSON.stringify({
+      events,
+      ...(session?.sessionId ? { session } : {}),
+    }),
     headers: { "Content-Type": "application/json" },
     method: "POST",
     signal: AbortSignal.timeout(CHAT_PERSIST_TIMEOUT_MS),
@@ -267,10 +270,8 @@ export function AgentChatSession({
     undefined,
   );
   const lastLiveStreamProgressAtRef = useRef<number | null>(null);
-  const lastPersistedSessionKeyRef = useRef<string | null>(
-    activeChat?.session
-      ? `${activeChat.session.sessionId}:${activeChat.session.streamIndex}:${activeChat.session.inbox ?? ""}`
-      : null,
+  const lastPersistedSessionIdRef = useRef<string | null>(
+    activeChat?.session?.sessionId ?? null,
   );
   const latestSessionRef = useRef<ClientSessionState | undefined>(
     activeChat?.session,
@@ -278,58 +279,61 @@ export function AgentChatSession({
 
   const isSetupReady = setupStatus.appReady;
 
-  const flushPendingChatEvents = useCallback(() => {
-    if (eventFlushTimeoutRef.current !== undefined) {
-      clearTimeout(eventFlushTimeoutRef.current);
-      eventFlushTimeoutRef.current = undefined;
-    }
+  const flushPendingChatEvents = useCallback(
+    (forceSession = false) => {
+      if (eventFlushTimeoutRef.current !== undefined) {
+        clearTimeout(eventFlushTimeoutRef.current);
+        eventFlushTimeoutRef.current = undefined;
+      }
 
-    const batch = pendingEventBatchRef.current;
-    if (batch.length === 0) {
-      return;
-    }
+      const batch = pendingEventBatchRef.current;
+      const session = latestSessionRef.current;
+      const sessionToSend =
+        batch.length > 0 || forceSession
+          ? session?.sessionId
+            ? session
+            : undefined
+          : undefined;
 
-    pendingEventBatchRef.current = [];
-    const targetChatId = activeChatIdRef.current;
-    if (!targetChatId || !viewer) {
-      return;
-    }
+      if (batch.length === 0 && !sessionToSend) {
+        return;
+      }
 
-    void postChatEvents(targetChatId, batch).catch((error) => {
-      setClientError(
-        error instanceof Error
-          ? error.message
-          : "Failed to save stream progress.",
-      );
-    });
-  }, [viewer]);
-
-  const persistSessionState = useCallback(
-    (session: ClientSessionState | undefined) => {
-      latestSessionRef.current = session;
+      pendingEventBatchRef.current = [];
       const targetChatId = activeChatIdRef.current;
-      if (!viewer || !targetChatId || !session?.sessionId) {
+      if (!targetChatId || !viewer) {
         return;
       }
 
-      const key = `${session.sessionId}:${session.streamIndex}:${session.inbox ?? ""}`;
-      if (lastPersistedSessionKeyRef.current === key) {
-        return;
+      if (sessionToSend?.sessionId) {
+        lastPersistedSessionIdRef.current = sessionToSend.sessionId;
       }
-      lastPersistedSessionKeyRef.current = key;
 
-      void saveChatSessionStateAction({
-        chatId: targetChatId,
-        session,
-      }).catch((error) => {
+      void postChatEvents(targetChatId, batch, sessionToSend).catch((error) => {
         setClientError(
           error instanceof Error
             ? error.message
-            : "Failed to save session state.",
+            : "Failed to save stream progress.",
         );
       });
     },
     [viewer],
+  );
+
+  const handleSessionChange = useCallback(
+    (session: ClientSessionState | undefined) => {
+      latestSessionRef.current = session;
+      if (!session?.sessionId) {
+        return;
+      }
+      // Persist immediately ONLY when a new sessionId is established. Subsequent
+      // streamIndex increments piggyback on the debounced events route POST so
+      // streaming never triggers per-line Server Action RSC re-renders.
+      if (session.sessionId !== lastPersistedSessionIdRef.current) {
+        flushPendingChatEvents(true);
+      }
+    },
+    [flushPendingChatEvents],
   );
 
   const handleEvent = useCallback(
@@ -388,10 +392,11 @@ export function AgentChatSession({
         isBoundary ||
         pendingEventBatchRef.current.length >= EVENT_FLUSH_MAX_BATCH
       ) {
-        flushPendingChatEvents();
-        if (event.type === "turn.paused" || event.type === "interaction.opened") {
+        const shouldForceSession =
+          event.type === "turn.paused" || event.type === "interaction.opened";
+        flushPendingChatEvents(shouldForceSession);
+        if (shouldForceSession) {
           setIsFinalizingTurn(false);
-          persistSessionState(latestSessionRef.current);
         }
         return;
       }
@@ -403,7 +408,7 @@ export function AgentChatSession({
         }, EVENT_FLUSH_DEBOUNCE_MS);
       }
     },
-    [flushPendingChatEvents, onCanvasArtifactEvent, persistSessionState, viewer],
+    [flushPendingChatEvents, onCanvasArtifactEvent, viewer],
   );
 
   const handleFinish = useCallback(
@@ -424,7 +429,7 @@ export function AgentChatSession({
         await postChatSnapshot(targetChatId, snapshot.events, snapshot.session);
         eventIndexRef.current = snapshot.events.length;
         latestSessionRef.current = snapshot.session;
-        lastPersistedSessionKeyRef.current = `${snapshot.session.sessionId}:${snapshot.session.streamIndex}:${snapshot.session.inbox ?? ""}`;
+        lastPersistedSessionIdRef.current = snapshot.session.sessionId;
 
         void checkModelFallbackNoticeAction(snapshot.session.sessionId).then(
           (provider) => {
@@ -500,7 +505,7 @@ export function AgentChatSession({
     onFinish: (snapshot) => {
       void handleFinish(snapshot);
     },
-    onSessionChange: persistSessionState,
+    onSessionChange: handleSessionChange,
     optimistic: true,
     resume: Boolean(activeChat?.session?.sessionId),
   });
@@ -737,7 +742,7 @@ export function AgentChatSession({
           metadata: { chatId: targetChatId },
         });
         if (delivery?.sessionId) {
-          persistSessionState({
+          handleSessionChange({
             sessionId: delivery.sessionId,
             streamIndex: latestSessionRef.current?.streamIndex ?? 0,
             ...(latestSessionRef.current?.inbox
@@ -761,8 +766,8 @@ export function AgentChatSession({
       agent,
       canvasContext,
       enabledConnections,
+      handleSessionChange,
       isSetupReady,
-      persistSessionState,
       requestSignIn,
       setShellActiveChatId,
       setupStatus,
@@ -819,7 +824,7 @@ export function AgentChatSession({
     seenEventKeysRef.current = new Set();
     callNamesRef.current = new Map();
     pendingEventBatchRef.current = [];
-    lastPersistedSessionKeyRef.current = null;
+    lastPersistedSessionIdRef.current = null;
     latestSessionRef.current = undefined;
     setActiveChatId(null);
     setCurrentTitle("New chat");
