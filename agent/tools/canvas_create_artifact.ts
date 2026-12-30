@@ -3,14 +3,15 @@ import { z } from "zod";
 import {
   WORKSPACE_ARTIFACT_KINDS,
   createDefaultArtifactContent,
-  isValidArtifactContent,
+  describeArtifactContentSchema,
+  normalizeArtifactContentInput,
   type WorkspaceArtifactContent,
 } from "@/lib/canvas/types";
-import { createArtifact, resolveChatIdByEveSession } from "@/lib/db/artifacts";
+import { createArtifact, resolveToolChatId } from "@/lib/db/artifacts";
 
 export default defineTool({
   description:
-    "Create a new workspace canvas artifact (document, sheet, slides, board, media, or browser) linked to the current chat so the user can view, edit, and version it beside the conversation.",
+    "Create a new workspace canvas artifact (document, sheet, slides, board, media, or browser) linked to the current chat so the user can view, edit, and version it beside the conversation. Use this directly for spreadsheets and slide decks — no external connection is required. If content is omitted, starter content is created and can be updated with canvas_update_artifact.",
   inputSchema: z.object({
     chatId: z
       .string()
@@ -30,7 +31,7 @@ export default defineTool({
       .record(z.string(), z.unknown())
       .optional()
       .describe(
-        "Optional full JSON content matching the chosen kind schema. If omitted, sensible starter content is created.",
+        'Optional JSON content matching the kind schema (omitting creates starter content). Shapes — document: {"kind":"document","markdown":"# ..."}; sheet: {"kind":"sheet","sheets":[{"id":"sheet-1","name":"Sheet 1","columns":[{"key":"A","format":"text"}],"cells":{"A1":{"raw":"Header"}}}]} (also accepts {"headers":[...],"rows":[[...]]}); slides: {"kind":"slides","theme":{"id":"clean-light"},"slides":[{"id":"slide-1","layout":"title","title":"...","blocks":[]}]}; board: {"kind":"board","view":"kanban","columns":[{"id":"todo","title":"To Do"}],"items":[]}.',
       ),
     summary: z
       .string()
@@ -44,8 +45,7 @@ export default defineTool({
       throw new Error("A signed-in user is required to create canvas artifacts.");
     }
 
-    const resolvedChatId =
-      chatId?.trim() || (await resolveChatIdByEveSession(userId, ctx.session.id));
+    const resolvedChatId = await resolveToolChatId(userId, ctx.session, chatId);
     if (!resolvedChatId) {
       throw new Error(
         "Could not resolve the active chat for this session. Pass chatId explicitly.",
@@ -54,10 +54,13 @@ export default defineTool({
 
     let finalContent: WorkspaceArtifactContent;
     if (content) {
-      if (!isValidArtifactContent(content, kind)) {
-        throw new Error(`Invalid content payload for artifact kind "${kind}".`);
+      const normalized = normalizeArtifactContentInput(content, kind);
+      if (!normalized) {
+        throw new Error(
+          `Invalid content payload for artifact kind "${kind}". Expected shape: ${describeArtifactContentSchema(kind)}`,
+        );
       }
-      finalContent = content;
+      finalContent = normalized;
     } else if (kind === "document" && typeof markdown === "string") {
       finalContent = { kind: "document", markdown };
     } else {

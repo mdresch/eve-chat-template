@@ -4,7 +4,7 @@ import {
   formatVfsArtifactToolResult,
   requireVfsToolUser,
 } from "@/lib/canvas/vfs-tool-helpers";
-import { resolveChatIdByEveSession } from "@/lib/db/artifacts";
+import { resolveToolChatId } from "@/lib/db/artifacts";
 import { copyArtifactToPath } from "@/lib/db/vfs";
 
 export default defineTool({
@@ -33,7 +33,7 @@ export default defineTool({
   async execute({ fromPath, toPath, overwrite, attachToCurrentChat }, ctx) {
     const userId = requireVfsToolUser(ctx.session.auth.current?.principalId);
     const targetChatId = attachToCurrentChat
-      ? await resolveChatIdByEveSession(userId, ctx.session.id)
+      ? await resolveToolChatId(userId, ctx.session)
       : null;
 
     const copied = await copyArtifactToPath(userId, {

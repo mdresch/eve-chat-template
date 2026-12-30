@@ -32,7 +32,7 @@ export default defineSandbox(async ({ session }) => {
   if (!process.env.VERCEL && containerName) {
     void recordChatSandboxContainer({
       containerName,
-      sessionId: session.id,
+      sessionId: session.parent?.rootSessionId ?? session.id,
     }).catch((error) => {
       console.warn("Failed to record sandbox container name", error);
     });

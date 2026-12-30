@@ -110,6 +110,69 @@ export async function resolveChatIdByEveSession(
   return row?.id ?? null;
 }
 
+export type ToolSessionLookup = {
+  readonly id: string;
+  readonly turn?: { readonly metadata?: Readonly<Record<string, unknown>> };
+  readonly parent?: {
+    readonly sessionId?: string;
+    readonly rootSessionId?: string;
+    readonly turn?: { readonly metadata?: Readonly<Record<string, unknown>> };
+  };
+};
+
+/**
+ * Resolves the owning workspace `chatId` for a tool invocation, handling
+ * Turn 1 (before `chat.eveSession` is persisted) via durable turn metadata and
+ * delegated subagent calls via `session.parent`.
+ */
+export async function resolveToolChatId(
+  userId: string,
+  session: ToolSessionLookup,
+  explicitChatId?: string | null,
+): Promise<string | null> {
+  const explicit = explicitChatId?.trim();
+  if (explicit) {
+    return explicit;
+  }
+
+  const turnChatId = session.turn?.metadata?.chatId;
+  if (typeof turnChatId === "string" && turnChatId.trim().length > 0) {
+    return turnChatId.trim();
+  }
+
+  const parentTurnChatId = session.parent?.turn?.metadata?.chatId;
+  if (
+    typeof parentTurnChatId === "string" &&
+    parentTurnChatId.trim().length > 0
+  ) {
+    return parentTurnChatId.trim();
+  }
+
+  const direct = await resolveChatIdByEveSession(userId, session.id);
+  if (direct) {
+    return direct;
+  }
+
+  const rootSessionId = session.parent?.rootSessionId;
+  if (rootSessionId && rootSessionId !== session.id) {
+    const fromRoot = await resolveChatIdByEveSession(userId, rootSessionId);
+    if (fromRoot) {
+      return fromRoot;
+    }
+  }
+
+  const parentSessionId = session.parent?.sessionId;
+  if (
+    parentSessionId &&
+    parentSessionId !== session.id &&
+    parentSessionId !== rootSessionId
+  ) {
+    return resolveChatIdByEveSession(userId, parentSessionId);
+  }
+
+  return null;
+}
+
 export async function listArtifactsByChat(
   userId: string,
   chatId: string,

@@ -4,7 +4,8 @@ import { isSafeMediaSrc } from "@/lib/canvas/media-schema";
 import {
   WORKSPACE_ARTIFACT_KINDS,
   createDefaultArtifactContent,
-  isValidArtifactContent,
+  describeArtifactContentSchema,
+  normalizeArtifactContentInput,
   type MediaCanvasContent,
   type WorkspaceArtifactContent,
   type WorkspaceArtifactKind,
@@ -21,7 +22,7 @@ import {
 import {
   checkpointArtifactVersion,
   createArtifact,
-  resolveChatIdByEveSession,
+  resolveToolChatId,
 } from "@/lib/db/artifacts";
 import { getArtifactByPath } from "@/lib/db/vfs";
 
@@ -120,13 +121,14 @@ export default defineTool({
 
     let finalContent: WorkspaceArtifactContent;
     if (content) {
-      if (!isValidArtifactContent(content, resolvedKind)) {
+      const normalized = normalizeArtifactContentInput(content, resolvedKind);
+      if (!normalized) {
         throw new Error(
-          `Invalid content payload for artifact kind "${resolvedKind}".`,
+          `Invalid content payload for artifact kind "${resolvedKind}". Expected shape: ${describeArtifactContentSchema(resolvedKind)}`,
         );
       }
       if (resolvedKind === "media") {
-        const media = content as MediaCanvasContent;
+        const media = normalized as MediaCanvasContent;
         for (const item of media.items) {
           if (!isSafeMediaSrc(item.src)) {
             throw new Error(
@@ -135,7 +137,7 @@ export default defineTool({
           }
         }
       }
-      finalContent = content;
+      finalContent = normalized;
     } else if (resolvedKind === "document" && typeof markdown === "string") {
       finalContent = { kind: "document", markdown };
     } else if (existing && overwrite) {
@@ -158,7 +160,7 @@ export default defineTool({
     }
 
     const chatId = attachToCurrentChat
-      ? await resolveChatIdByEveSession(userId, ctx.session.id)
+      ? await resolveToolChatId(userId, ctx.session)
       : null;
 
     const created = await createArtifact(userId, {

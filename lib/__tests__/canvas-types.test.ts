@@ -4,9 +4,13 @@ import {
   WORKSPACE_ARTIFACT_KINDS,
   buildCanvasClientContext,
   createDefaultArtifactContent,
+  describeArtifactContentSchema,
   extractCanvasArtifactCard,
   isValidArtifactContent,
   isWorkspaceArtifactKind,
+  normalizeArtifactContentInput,
+  type SheetCanvasContent,
+  type SlidesCanvasContent,
 } from "../canvas/types.ts";
 
 describe("lib/canvas/types", () => {
@@ -115,5 +119,85 @@ describe("lib/canvas/types", () => {
       }),
       null,
     );
+  });
+
+  test("normalizeArtifactContentInput coerces sheet shorthands, cells, and formulas", () => {
+    const fromHeadersRows = normalizeArtifactContentInput(
+      {
+        headers: ["Metric", "Q1", "Q2", "Total"],
+        rows: [
+          ["Revenue", 100, 150, "=SUM(B2:C2)"],
+          ["Cost", 60, 75, { value: "=SUM(B3:C3)" }],
+        ],
+      },
+      "sheet",
+    ) as SheetCanvasContent | null;
+
+    assert.ok(fromHeadersRows);
+    assert.equal(fromHeadersRows.kind, "sheet");
+    assert.equal(fromHeadersRows.sheets.length, 1);
+    assert.equal(fromHeadersRows.sheets[0]!.cells.A1?.raw, "Metric");
+    assert.equal(fromHeadersRows.sheets[0]!.cells.A1?.style?.bold, true);
+    assert.equal(fromHeadersRows.sheets[0]!.cells.B2?.raw, "100");
+    assert.equal(fromHeadersRows.sheets[0]!.cells.D2?.formula, "=SUM(B2:C2)");
+    assert.equal(fromHeadersRows.sheets[0]!.cells.D3?.formula, "=SUM(B3:C3)");
+    assert.equal(fromHeadersRows.sheets[0]!.columns.length, 4);
+
+    const fromObjectRows = normalizeArtifactContentInput(
+      {
+        tabs: [
+          {
+            title: "KPIs",
+            rows: [{ KPI: "NPS", Score: 72 }],
+          },
+        ],
+      },
+      "sheet",
+    ) as SheetCanvasContent | null;
+    assert.ok(fromObjectRows);
+    assert.equal(fromObjectRows.sheets[0]!.name, "KPIs");
+    assert.equal(fromObjectRows.sheets[0]!.cells.A1?.raw, "KPI");
+    assert.equal(fromObjectRows.sheets[0]!.cells.B2?.raw, "72");
+
+    // Conflicting kind still rejected
+    assert.equal(
+      normalizeArtifactContentInput({ kind: "document", markdown: "# Hi" }, "sheet"),
+      null,
+    );
+  });
+
+  test("normalizeArtifactContentInput handles slides, board, media, browser, document defaults", () => {
+    const slides = normalizeArtifactContentInput(
+      {
+        theme: "executive-dark",
+        slides: [
+          {
+            title: "QBR Deck",
+            blocks: [{ type: "bullets", items: ["Highlight 1"] }],
+          },
+        ],
+      },
+      "slides",
+    ) as SlidesCanvasContent | null;
+
+    assert.ok(slides);
+    assert.equal(slides.kind, "slides");
+    assert.equal(slides.theme.id, "executive-dark");
+    assert.equal(slides.slides[0]!.id, "slide-1");
+    assert.equal(slides.slides[0]!.layout, "content");
+    assert.equal(slides.slides[0]!.blocks[0]!.id, "b-1-1");
+
+    const doc = normalizeArtifactContentInput({ body: "# Hello" }, "document");
+    assert.ok(doc && doc.kind === "document" && doc.markdown === "# Hello");
+
+    assert.ok(normalizeArtifactContentInput({ columns: [], items: [] }, "board"));
+    assert.ok(normalizeArtifactContentInput({ items: [] }, "media"));
+    assert.ok(normalizeArtifactContentInput({ url: "https://example.com" }, "browser"));
+
+    for (const kind of WORKSPACE_ARTIFACT_KINDS) {
+      const schemaText = describeArtifactContentSchema(kind);
+      assert.ok(schemaText.includes(`"kind":"${kind}"`));
+      assert.equal(isValidArtifactContent(JSON.parse(schemaText), kind), true);
+    }
   });
 });

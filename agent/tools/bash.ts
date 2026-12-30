@@ -45,7 +45,7 @@ export default defineTool({
         if (mxcRes.sandboxId) {
           void recordChatSandboxContainer({
             containerName: mxcRes.sandboxId,
-            sessionId: ctx.session.id,
+            sessionId: ctx.session.parent?.rootSessionId ?? ctx.session.id,
           }).catch((error) => {
             console.warn("Failed to record MXC sandbox container name", error);
           });
@@ -110,7 +110,7 @@ export default defineTool({
     if (containerName) {
       void recordChatSandboxContainer({
         containerName,
-        sessionId: ctx.session.id,
+        sessionId: ctx.session.parent?.rootSessionId ?? ctx.session.id,
       }).catch((error) => {
         console.warn("Failed to record sandbox container name", error);
       });

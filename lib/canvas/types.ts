@@ -469,6 +469,466 @@ export function buildCanvasClientContext(
   return `[workspace_canvas_context]\n${JSON.stringify(contextObject)}`;
 }
 
+export function describeArtifactContentSchema(
+  kind: WorkspaceArtifactKind,
+): string {
+  switch (kind) {
+    case "document":
+      return '{"kind":"document","markdown":"# Title\\n\\nBody text"}';
+    case "sheet":
+      return '{"kind":"sheet","sheets":[{"id":"sheet-1","name":"Sheet 1","columns":[{"key":"A","format":"text"},{"key":"B","format":"number"}],"cells":{"A1":{"raw":"Metric","style":{"bold":true}},"B1":{"raw":"Value","style":{"bold":true}},"A2":{"raw":"Revenue"},"B2":{"raw":"100"}}}]}';
+    case "slides":
+      return '{"kind":"slides","theme":{"id":"clean-light"},"slides":[{"id":"slide-1","layout":"title","title":"Deck Title","subtitle":"Subtitle","blocks":[]}]}';
+    case "board":
+      return '{"kind":"board","view":"kanban","columns":[{"id":"todo","title":"To Do"},{"id":"done","title":"Done"}],"items":[{"id":"item-1","columnId":"todo","title":"Task"}]}';
+    case "media":
+      return '{"kind":"media","mode":"gallery","activeItemId":null,"items":[]}';
+    case "browser":
+      return '{"kind":"browser","mode":"snapshot","url":"https://example.com","history":["https://example.com"],"historyIndex":0,"viewport":"desktop"}';
+  }
+}
+
+function colIndexToLetters(col: number): string {
+  let index = col;
+  let result = "";
+  while (index >= 0) {
+    result = String.fromCharCode((index % 26) + 65) + result;
+    index = Math.floor(index / 26) - 1;
+  }
+  return result;
+}
+
+function colLettersToIndex(letters: string): number {
+  let index = 0;
+  const upper = letters.toUpperCase();
+  for (let i = 0; i < upper.length; i += 1) {
+    index = index * 26 + (upper.charCodeAt(i) - 64);
+  }
+  return index - 1;
+}
+
+function normalizeSheetCell(rawInput: unknown): SheetCellData | null {
+  if (rawInput === null || rawInput === undefined) {
+    return null;
+  }
+  if (
+    typeof rawInput === "string" ||
+    typeof rawInput === "number" ||
+    typeof rawInput === "boolean"
+  ) {
+    const raw = String(rawInput);
+    return raw.startsWith("=") ? { raw, formula: raw } : { raw };
+  }
+  if (isPlainObject(rawInput)) {
+    const source =
+      rawInput.raw !== undefined
+        ? rawInput.raw
+        : rawInput.value !== undefined
+          ? rawInput.value
+          : undefined;
+    if (
+      source === undefined &&
+      typeof rawInput.formula !== "string"
+    ) {
+      return null;
+    }
+    const raw = source !== undefined ? String(source) : String(rawInput.formula);
+    const formula =
+      typeof rawInput.formula === "string"
+        ? rawInput.formula
+        : raw.startsWith("=")
+          ? raw
+          : undefined;
+    let style: SheetCellData["style"];
+    if (isPlainObject(rawInput.style)) {
+      const nextStyle: {
+        bold?: boolean;
+        italic?: boolean;
+        align?: "left" | "center" | "right";
+      } = {};
+      if (typeof rawInput.style.bold === "boolean") {
+        nextStyle.bold = rawInput.style.bold;
+      }
+      if (typeof rawInput.style.italic === "boolean") {
+        nextStyle.italic = rawInput.style.italic;
+      }
+      if (
+        rawInput.style.align === "left" ||
+        rawInput.style.align === "center" ||
+        rawInput.style.align === "right"
+      ) {
+        nextStyle.align = rawInput.style.align;
+      }
+      if (Object.keys(nextStyle).length > 0) {
+        style = nextStyle;
+      }
+    }
+    return {
+      raw,
+      ...(formula ? { formula } : {}),
+      ...(style ? { style } : {}),
+    };
+  }
+  return null;
+}
+
+const VALID_SHEET_FORMATS = new Set<SheetCellFormat>([
+  "text",
+  "number",
+  "currency",
+  "percent",
+  "date",
+]);
+
+function normalizeSheetTab(rawTab: unknown, index: number): SheetTab | null {
+  if (!isPlainObject(rawTab)) {
+    return null;
+  }
+
+  const id =
+    typeof rawTab.id === "string" && rawTab.id.trim().length > 0
+      ? rawTab.id.trim()
+      : `sheet-${index + 1}`;
+  const name =
+    typeof rawTab.name === "string" && rawTab.name.trim().length > 0
+      ? rawTab.name.trim()
+      : typeof rawTab.title === "string" && rawTab.title.trim().length > 0
+        ? rawTab.title.trim()
+        : `Sheet ${index + 1}`;
+
+  const cells: Record<string, SheetCellData> = {};
+  const headers: string[] = Array.isArray(rawTab.headers)
+    ? rawTab.headers.map((h) => String(h ?? ""))
+    : [];
+
+  if (isPlainObject(rawTab.cells)) {
+    for (const [ref, cellVal] of Object.entries(rawTab.cells)) {
+      const normalized = normalizeSheetCell(cellVal);
+      if (normalized) {
+        cells[ref.trim().toUpperCase()] = normalized;
+      }
+    }
+  } else if (Array.isArray(rawTab.rows)) {
+    let headerNames = headers;
+    if (headerNames.length === 0 && rawTab.rows.length > 0) {
+      const firstRow = rawTab.rows[0];
+      if (isPlainObject(firstRow)) {
+        headerNames = Object.keys(firstRow);
+      } else if (
+        Array.isArray(rawTab.columns) &&
+        rawTab.columns.every((c) => typeof c === "string" || isPlainObject(c))
+      ) {
+        const maybeLabels = rawTab.columns
+          .map((c) =>
+            typeof c === "string"
+              ? c
+              : isPlainObject(c) && typeof c.label === "string"
+                ? c.label
+                : isPlainObject(c) && typeof c.header === "string"
+                  ? c.header
+                  : "",
+          )
+          .filter((s) => s.length > 0);
+        if (maybeLabels.length > 0) {
+          headerNames = maybeLabels;
+        }
+      }
+    }
+
+    let dataStartRow = 1;
+    if (headerNames.length > 0) {
+      for (let c = 0; c < headerNames.length; c += 1) {
+        cells[`${colIndexToLetters(c)}1`] = {
+          raw: headerNames[c]!,
+          style: { bold: true },
+        };
+      }
+      dataStartRow = 2;
+    }
+
+    for (let r = 0; r < rawTab.rows.length; r += 1) {
+      const row = rawTab.rows[r];
+      const rowNum = dataStartRow + r;
+      if (Array.isArray(row)) {
+        for (let c = 0; c < row.length; c += 1) {
+          const normalized = normalizeSheetCell(row[c]);
+          if (normalized) {
+            cells[`${colIndexToLetters(c)}${rowNum}`] = normalized;
+          }
+        }
+      } else if (isPlainObject(row)) {
+        for (let c = 0; c < headerNames.length; c += 1) {
+          const headerKey = headerNames[c]!;
+          const normalized = normalizeSheetCell(row[headerKey]);
+          if (normalized) {
+            cells[`${colIndexToLetters(c)}${rowNum}`] = normalized;
+          }
+        }
+      }
+    }
+  }
+
+  let columns: SheetColumnDef[] = [];
+  if (Array.isArray(rawTab.columns) && rawTab.columns.length > 0) {
+    columns = rawTab.columns
+      .map((col, colIdx): SheetColumnDef | null => {
+        if (typeof col === "string" && col.trim().length > 0) {
+          const key = /^[A-Za-z]+$/.test(col.trim())
+            ? col.trim().toUpperCase()
+            : colIndexToLetters(colIdx);
+          return { key };
+        }
+        if (isPlainObject(col)) {
+          const rawKey = typeof col.key === "string" ? col.key.trim() : "";
+          const key =
+            rawKey && /^[A-Za-z]+$/.test(rawKey)
+              ? rawKey.toUpperCase()
+              : colIndexToLetters(colIdx);
+          const format =
+            typeof col.format === "string" &&
+            VALID_SHEET_FORMATS.has(col.format as SheetCellFormat)
+              ? (col.format as SheetCellFormat)
+              : undefined;
+          const width =
+            typeof col.width === "number" && Number.isFinite(col.width)
+              ? col.width
+              : undefined;
+          return {
+            key,
+            ...(width !== undefined ? { width } : {}),
+            ...(format ? { format } : {}),
+          };
+        }
+        return null;
+      })
+      .filter((col): col is SheetColumnDef => col !== null);
+  }
+
+  if (columns.length === 0) {
+    const colIndices = new Set<number>();
+    for (const ref of Object.keys(cells)) {
+      const match = /^([A-Z]+)\d+$/.exec(ref);
+      if (match?.[1]) {
+        colIndices.add(colLettersToIndex(match[1]));
+      }
+    }
+    const maxCol = colIndices.size > 0 ? Math.max(...colIndices) : 2;
+    columns = Array.from({ length: maxCol + 1 }, (_, colIdx) => ({
+      key: colIndexToLetters(colIdx),
+      width: 140,
+      format: "text" as const,
+    }));
+  }
+
+  return { id, name, columns, cells };
+}
+
+const VALID_SLIDE_THEMES = new Set<SlidesCanvasContent["theme"]["id"]>([
+  "clean-light",
+  "executive-dark",
+  "accent-blue",
+]);
+const VALID_SLIDE_LAYOUTS = new Set<SlideLayout>([
+  "title",
+  "content",
+  "two-column",
+  "metrics",
+  "table",
+  "quote",
+]);
+
+/**
+ * Normalizes LLM-authored artifact content payloads by injecting missing
+ * `kind`, mapping common shorthands (e.g., `rows`/`headers`, `{ value }` cells,
+ * string slide themes), and defaulting optional IDs. Returns `null` when the
+ * payload cannot be safely coerced or declares a conflicting `kind`.
+ */
+export function normalizeArtifactContentInput(
+  input: unknown,
+  expectedKind: WorkspaceArtifactKind,
+): WorkspaceArtifactContent | null {
+  if (!isPlainObject(input)) {
+    return null;
+  }
+  if (input.kind !== undefined && input.kind !== expectedKind) {
+    return null;
+  }
+
+  let candidate: Record<string, unknown> = { ...input, kind: expectedKind };
+
+  switch (expectedKind) {
+    case "document": {
+      if (typeof candidate.markdown !== "string") {
+        if (typeof candidate.text === "string") {
+          candidate.markdown = candidate.text;
+        } else if (typeof candidate.body === "string") {
+          candidate.markdown = candidate.body;
+        }
+      }
+      break;
+    }
+    case "sheet": {
+      const rawTabs: unknown[] | null = Array.isArray(candidate.sheets)
+        ? candidate.sheets
+        : Array.isArray(candidate.tabs)
+          ? candidate.tabs
+          : Array.isArray(candidate.rows) || isPlainObject(candidate.cells)
+            ? [candidate]
+            : null;
+      if (!rawTabs) {
+        return null;
+      }
+      const sheets = rawTabs
+        .map((tab, idx) => normalizeSheetTab(tab, idx))
+        .filter((tab): tab is SheetTab => tab !== null);
+      if (sheets.length === 0) {
+        return null;
+      }
+      candidate = { kind: "sheet", sheets };
+      break;
+    }
+    case "slides": {
+      const rawTheme = candidate.theme;
+      let theme: SlidesCanvasContent["theme"] = { id: "clean-light" };
+      if (
+        typeof rawTheme === "string" &&
+        VALID_SLIDE_THEMES.has(rawTheme as SlidesCanvasContent["theme"]["id"])
+      ) {
+        theme = { id: rawTheme as SlidesCanvasContent["theme"]["id"] };
+      } else if (isPlainObject(rawTheme)) {
+        const themeId =
+          typeof rawTheme.id === "string" &&
+          VALID_SLIDE_THEMES.has(rawTheme.id as SlidesCanvasContent["theme"]["id"])
+            ? (rawTheme.id as SlidesCanvasContent["theme"]["id"])
+            : "clean-light";
+        theme = {
+          id: themeId,
+          ...(typeof rawTheme.font === "string" ? { font: rawTheme.font } : {}),
+        };
+      }
+
+      if (!Array.isArray(candidate.slides)) {
+        return null;
+      }
+      const slides = candidate.slides
+        .map((rawSlide, slideIdx) => {
+          if (!isPlainObject(rawSlide)) {
+            return null;
+          }
+          const layout =
+            typeof rawSlide.layout === "string" &&
+            VALID_SLIDE_LAYOUTS.has(rawSlide.layout as SlideLayout)
+              ? (rawSlide.layout as SlideLayout)
+              : "content";
+          const blocks = Array.isArray(rawSlide.blocks)
+            ? rawSlide.blocks
+                .map((rawBlock, blockIdx) => {
+                  if (!isPlainObject(rawBlock) || typeof rawBlock.type !== "string") {
+                    return null;
+                  }
+                  const id =
+                    typeof rawBlock.id === "string" && rawBlock.id.trim().length > 0
+                      ? rawBlock.id.trim()
+                      : `b-${slideIdx + 1}-${blockIdx + 1}`;
+                  return { ...rawBlock, id };
+                })
+                .filter((b): b is Record<string, unknown> & { id: string } => b !== null)
+            : [];
+          return {
+            ...rawSlide,
+            id:
+              typeof rawSlide.id === "string" && rawSlide.id.trim().length > 0
+                ? rawSlide.id.trim()
+                : `slide-${slideIdx + 1}`,
+            layout,
+            title: typeof rawSlide.title === "string" ? rawSlide.title : "",
+            blocks,
+          };
+        })
+        .filter((s) => s !== null);
+      candidate = { kind: "slides", theme, slides };
+      break;
+    }
+    case "board": {
+      const view =
+        candidate.view === "kanban" ||
+        candidate.view === "table" ||
+        candidate.view === "timeline"
+          ? candidate.view
+          : "kanban";
+      const columns = Array.isArray(candidate.columns) ? candidate.columns : [];
+      const items = Array.isArray(candidate.items) ? candidate.items : [];
+      candidate = { kind: "board", view, columns, items };
+      break;
+    }
+    case "media": {
+      const mode =
+        candidate.mode === "gallery" ||
+        candidate.mode === "compare" ||
+        candidate.mode === "pdf"
+          ? candidate.mode
+          : "gallery";
+      const items = Array.isArray(candidate.items) ? candidate.items : [];
+      const firstId =
+        items.length > 0 &&
+        isPlainObject(items[0]) &&
+        typeof items[0].id === "string"
+          ? items[0].id
+          : null;
+      const activeItemId =
+        candidate.activeItemId === null || typeof candidate.activeItemId === "string"
+          ? candidate.activeItemId
+          : firstId;
+      candidate = {
+        ...candidate,
+        kind: "media",
+        mode,
+        activeItemId,
+        items,
+      };
+      break;
+    }
+    case "browser": {
+      const url = typeof candidate.url === "string" ? candidate.url : "";
+      const mode =
+        candidate.mode === "embed" ||
+        candidate.mode === "remote" ||
+        candidate.mode === "snapshot"
+          ? candidate.mode
+          : "snapshot";
+      const viewport =
+        candidate.viewport === "desktop" ||
+        candidate.viewport === "tablet" ||
+        candidate.viewport === "mobile"
+          ? candidate.viewport
+          : "desktop";
+      const history = Array.isArray(candidate.history)
+        ? candidate.history
+        : url
+          ? [url]
+          : [];
+      const historyIndex =
+        typeof candidate.historyIndex === "number"
+          ? candidate.historyIndex
+          : url
+            ? 0
+            : -1;
+      candidate = {
+        ...candidate,
+        kind: "browser",
+        mode,
+        url,
+        history,
+        historyIndex,
+        viewport,
+      };
+      break;
+    }
+  }
+
+  return isValidArtifactContent(candidate, expectedKind) ? candidate : null;
+}
+
 export function extractCanvasArtifactCard(
   output: unknown,
 ): CanvasArtifactCardData | null {

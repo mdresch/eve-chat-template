@@ -62,6 +62,7 @@ import {
 import { getStreamEventSignature } from "@/lib/chat/event-merge";
 import { isStreamTurnBoundaryEvent } from "@/lib/chat/events";
 import { getChatMessageLengthError } from "@/lib/chat/limits";
+import { isProvisionalChatId } from "@/lib/chat/provisional-chat";
 import { extractTurnDetailsMap } from "@/lib/chat/safe-links";
 import {
   findLatestSandboxContainerName,
@@ -224,9 +225,9 @@ export function AgentChatSession({
   } = useChatShell();
   const router = useRouter();
 
-  const [activeChatId, setActiveChatId] = useState(
-    activeChat?.id ?? chatId ?? null,
-  );
+  const resolvedRealChatId =
+    activeChat?.id ?? (chatId && !isProvisionalChatId(chatId) ? chatId : null);
+  const [activeChatId, setActiveChatId] = useState(resolvedRealChatId);
   const [currentTitle, setCurrentTitle] = useState(
     activeChat?.title ?? "New chat",
   );
@@ -240,7 +241,7 @@ export function AgentChatSession({
   const [activeTemplateMeta, setActiveTemplateMeta] =
     useState<TemplateExecutionMetadata | null>(null);
 
-  const activeChatIdRef = useRef(activeChat?.id ?? chatId ?? null);
+  const activeChatIdRef = useRef(resolvedRealChatId);
   const currentTitleRef = useRef(activeChat?.title ?? "New chat");
   const eventIndexRef = useRef(activeChat?.events.length ?? 0);
   const seenEventKeysRef = useRef<Set<string>>(
@@ -274,7 +275,6 @@ export function AgentChatSession({
   const latestSessionRef = useRef<ClientSessionState | undefined>(
     activeChat?.session,
   );
-  const initialPendingSentRef = useRef(false);
 
   const isSetupReady = setupStatus.appReady;
 
@@ -717,6 +717,7 @@ export function AgentChatSession({
       }
 
       const contextParts: string[] = [
+        `Active workspace chatId: ${targetChatId}.`,
         createConnectionClientContext(enabledConnections),
       ];
       if (canvasContext) {
@@ -731,9 +732,19 @@ export function AgentChatSession({
       lastLiveStreamProgressAtRef.current = Date.now();
 
       try {
-        await agent.send(trimmed, {
+        const delivery = await agent.send(trimmed, {
           clientContext: contextParts,
+          metadata: { chatId: targetChatId },
         });
+        if (delivery?.sessionId) {
+          persistSessionState({
+            sessionId: delivery.sessionId,
+            streamIndex: latestSessionRef.current?.streamIndex ?? 0,
+            ...(latestSessionRef.current?.inbox
+              ? { inbox: latestSessionRef.current.inbox }
+              : {}),
+          });
+        }
         setIsFinalizingTurn(false);
       } catch (error) {
         setIsFinalizingTurn(false);
@@ -751,6 +762,7 @@ export function AgentChatSession({
       canvasContext,
       enabledConnections,
       isSetupReady,
+      persistSessionState,
       requestSignIn,
       setShellActiveChatId,
       setupStatus,
@@ -758,35 +770,6 @@ export function AgentChatSession({
       viewer,
     ],
   );
-
-  // Auto-send a pending user message handed off from the home composer onto a
-  // newly created /chat/[id] route (guarded against StrictMode double-mount).
-  useEffect(() => {
-    const message = pendingUserMessage?.trim();
-    if (
-      !message ||
-      initialPendingSentRef.current ||
-      !viewer ||
-      !isSetupReady ||
-      (activeChat?.events.length ?? 0) > 0 ||
-      Boolean(activeChat?.session?.sessionId)
-    ) {
-      return;
-    }
-
-    initialPendingSentRef.current = true;
-    void sendMessage(message, {
-      clearDraft: () => {},
-      restoreDraft: () => {},
-    });
-  }, [
-    activeChat?.events.length,
-    activeChat?.session?.sessionId,
-    isSetupReady,
-    pendingUserMessage,
-    sendMessage,
-    viewer,
-  ]);
 
   const handleRespond = useCallback(
     async (answers: readonly Answer[]) => {
@@ -838,7 +821,6 @@ export function AgentChatSession({
     pendingEventBatchRef.current = [];
     lastPersistedSessionKeyRef.current = null;
     latestSessionRef.current = undefined;
-    initialPendingSentRef.current = false;
     setActiveChatId(null);
     setCurrentTitle("New chat");
     setClientError(null);
@@ -887,15 +869,41 @@ export function AgentChatSession({
     ? getConnectionAuthorizationDisabledReason(openInteractionList)
     : undefined;
 
+  const visibleMessages = useMemo((): readonly EveMessage[] => {
+    const trimmedPending = pendingUserMessage?.trim();
+    if (!trimmedPending || hasLatestUserMessage(agent.messages, trimmedPending)) {
+      return agent.messages;
+    }
+    const optimistic: EveMessage = {
+      id: `${activeChatId ?? chatId ?? "pending"}:pending-user-message`,
+      metadata: {
+        optimistic: true,
+        status: "submitted",
+      },
+      parts: [
+        {
+          state: "done",
+          text: trimmedPending,
+          type: "text",
+        },
+      ],
+      role: "user",
+    };
+    return [...agent.messages, optimistic];
+  }, [activeChatId, agent.messages, chatId, pendingUserMessage]);
+
   const isEmpty =
-    agent.messages.length === 0 &&
+    visibleMessages.length === 0 &&
     !hasOpenTurn &&
-    openInteractionList.length === 0 &&
-    !pendingUserMessage;
+    openInteractionList.length === 0;
 
   const isChatRoute = Boolean(shellActiveChatId || chatId || activeChatId);
-  const awaitingNextTurn = !hasOpenTurn && isStreamingReply;
-  const thinkingPresence = useThinkingPresence(isStreamingReply);
+  const showThinking =
+    !isWaitingForAuthorization &&
+    !isWaitingForInput &&
+    (isStreamingReply || Boolean(pendingUserMessage));
+  const awaitingNextTurn = !hasOpenTurn && showThinking;
+  const thinkingPresence = useThinkingPresence(showThinking);
 
   useEffect(() => {
     onControllerChange(
@@ -965,15 +973,15 @@ export function AgentChatSession({
           ) : (
             <ChatConversation>
               <ChatConversationContent>
-                {agent.messages.map((message, index) => {
-                  const isLastMessage = index === agent.messages.length - 1;
+                {visibleMessages.map((message, index) => {
+                  const isLastMessage = index === visibleMessages.length - 1;
                   const isAssistant = message.role === "assistant";
                   const turnId =
                     typeof message.metadata?.turnId === "string"
                       ? message.metadata.turnId
                       : undefined;
                   const precedingUserText = isAssistant
-                    ? findPrecedingUserMessageText(agent.messages, index)
+                    ? findPrecedingUserMessageText(visibleMessages, index)
                     : null;
                   const canRunAgain =
                     Boolean(precedingUserText) &&
@@ -1411,6 +1419,20 @@ function getSetupRequiredReason(setupStatus: SetupStatus) {
   }
 
   return "Finish setup before chatting.";
+}
+
+function hasLatestUserMessage(
+  messages: readonly EveMessage[],
+  text: string,
+): boolean {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message?.role !== "user") {
+      continue;
+    }
+    return getMessageText(message) === text;
+  }
+  return false;
 }
 
 function findPrecedingUserMessageText(

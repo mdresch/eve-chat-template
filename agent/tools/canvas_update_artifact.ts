@@ -17,7 +17,8 @@ import {
   type SlidePatchOp,
 } from "@/lib/canvas/slides-schema";
 import {
-  isValidArtifactContent,
+  describeArtifactContentSchema,
+  normalizeArtifactContentInput,
   type BoardCanvasContent,
   type MediaCanvasContent,
   type SheetCanvasContent,
@@ -332,12 +333,13 @@ export default defineTool({
 
     let nextContent: WorkspaceArtifactContent;
     if (content) {
-      if (!isValidArtifactContent(content, existing.kind)) {
+      const normalized = normalizeArtifactContentInput(content, existing.kind);
+      if (!normalized) {
         throw new Error(
-          `Invalid content payload for artifact kind "${existing.kind}".`,
+          `Invalid content payload for artifact kind "${existing.kind}". Expected shape: ${describeArtifactContentSchema(existing.kind)}`,
         );
       }
-      nextContent = content;
+      nextContent = normalized;
     } else if (existing.kind === "sheet" && sheetPatches && sheetPatches.length > 0) {
       const activeVer =
         existing.versions.find((v) => v.id === existing.activeVersionId) ??
