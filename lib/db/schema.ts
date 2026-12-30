@@ -317,19 +317,43 @@ export type ChatTemplate = typeof chatTemplate.$inferSelect;
 export type ChatTemplateVersion = typeof chatTemplateVersion.$inferSelect;
 export { TEMPLATE_VERSION_STATUS_VALUES, type TemplateVersionStatus };
 
+export const workspaceFolder = pgTable(
+  "workspace_folder",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    // Normalized absolute POSIX folder path without trailing slash (root is "/").
+    path: text("path").notNull(),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("idx_workspace_folder_user_path").on(table.userId, table.path),
+    index("idx_workspace_folder_user").on(table.userId),
+  ],
+);
+
 export const workspaceArtifact = pgTable(
   "workspace_artifact",
   {
     id: text("id").primaryKey(),
-    chatId: text("chat_id")
-      .notNull()
-      .references(() => chat.id, { onDelete: "cascade" }),
+    // Nullable with SET NULL so Library artifacts survive chat deletion and can live standalone.
+    chatId: text("chat_id").references(() => chat.id, { onDelete: "set null" }),
     userId: text("user_id")
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
     // Kept as text (validated in app/Zod layer) so future canvas kinds require no DB enum migration.
     kind: text("kind").$type<WorkspaceArtifactKind>().notNull(),
     title: text("title").notNull(),
+    folderPath: text("folder_path").notNull().default("/"),
+    fileName: text("file_name").notNull().default("untitled.md"),
+    starred: boolean("starred").notNull().default(false),
+    tags: jsonb("tags")
+      .$type<string[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
     activeVersionId: text("active_version_id"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
@@ -337,6 +361,15 @@ export const workspaceArtifact = pgTable(
   (table) => [
     index("idx_workspace_artifact_chat_updated").on(table.chatId, table.updatedAt),
     index("idx_workspace_artifact_user_updated").on(table.userId, table.updatedAt),
+    uniqueIndex("idx_workspace_artifact_user_path").on(
+      table.userId,
+      table.folderPath,
+      table.fileName,
+    ),
+    index("idx_workspace_artifact_user_folder").on(
+      table.userId,
+      table.folderPath,
+    ),
   ],
 );
 
@@ -362,6 +395,7 @@ export const workspaceArtifactVersion = pgTable(
   ],
 );
 
+export type WorkspaceFolder = typeof workspaceFolder.$inferSelect;
 export type WorkspaceArtifact = typeof workspaceArtifact.$inferSelect;
 export type WorkspaceArtifactVersion = typeof workspaceArtifactVersion.$inferSelect;
 export { WORKSPACE_ARTIFACT_KINDS, type WorkspaceArtifactKind };

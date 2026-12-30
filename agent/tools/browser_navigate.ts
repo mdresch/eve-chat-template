@@ -32,7 +32,7 @@ export default defineTool({
 
     const session = await ensureBrowserSessionForTool({
       userId,
-      chatId: artifact.chatId,
+      chatId: artifact.chatId ?? "",
       artifactId,
       content,
       title: artifact.title,

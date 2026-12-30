@@ -174,6 +174,13 @@ describe("lib/templates/presets", () => {
     assert.equal(picked.version.parametersSchema.length, preset.parametersSchema.length);
   });
 
+  test("starter presets include document, sheet, and slides categories", () => {
+    const categories = new Set(STARTER_TEMPLATE_PRESETS.map((p) => p.category));
+    assert.equal(categories.has("document"), true);
+    assert.equal(categories.has("sheet"), true);
+    assert.equal(categories.has("slides"), true);
+  });
+
   test("mergePublishedAndStarterTemplates lets published templates override starters by slug", () => {
     const customIdeation = {
       ...presetToTemplateDto(STARTER_TEMPLATE_PRESETS[0]!),
@@ -186,7 +193,7 @@ describe("lib/templates/presets", () => {
     assert.equal(merged.published[0]?.name, "My Custom Ideation");
     assert.deepEqual(
       merged.starters.map((s) => s.slug),
-      ["spark-document"],
+      STARTER_TEMPLATE_PRESETS.slice(1).map((p) => p.slug),
     );
   });
 

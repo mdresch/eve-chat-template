@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import test, { describe } from "node:test";
-import type { HandleMessageStreamEvent } from "eve/client";
 import {
+  defaultMessageReducer,
+  type EveDynamicToolPart,
+  type HandleMessageStreamEvent,
+} from "eve/client";
+import {
+  buildReducerEvents,
   mergeStreamEventLogs,
   sanitizeEventsForReducer,
 } from "../chat/event-merge.ts";
@@ -330,5 +335,228 @@ describe("lib/chat/event-merge", () => {
       isChatTurnSettledEvent({ type: "message.appended" } as HandleMessageStreamEvent),
       false,
     );
+  });
+});
+
+describe("buildReducerEvents", () => {
+  function reduceWith(
+    events: readonly HandleMessageStreamEvent[],
+    submitted?: Readonly<Record<string, { requestId: string; optionId?: string; text?: string }>>,
+  ) {
+    const reducer = defaultMessageReducer();
+    let data = reducer.initial();
+    for (const event of buildReducerEvents(events, submitted)) {
+      data = reducer.reduce(data, event);
+    }
+    return data.messages;
+  }
+
+  function findToolPart(
+    messages: ReturnType<typeof reduceWith>,
+    toolCallId: string,
+  ): EveDynamicToolPart | undefined {
+    for (const message of messages) {
+      for (const part of message.parts) {
+        if (part.type === "dynamic-tool" && part.toolCallId === toolCallId) {
+          return part;
+        }
+      }
+    }
+    return undefined;
+  }
+
+  const baseSubagentInputPromptEvents: HandleMessageStreamEvent[] = [
+    {
+      type: "turn.started",
+      data: { sequence: 0, turnId: "wrun_1:turn_0" },
+    },
+    {
+      type: "actions.requested",
+      data: {
+        sequence: 0,
+        stepIndex: 0,
+        turnId: "wrun_1:turn_0",
+        actions: [
+          {
+            kind: "subagent-call",
+            callId: "sub_call_1",
+            name: "pmbok-specialist",
+            subagentName: "pmbok-specialist",
+            nodeId: "subagents/pmbok-specialist",
+            description: "PMBOK specialist",
+            input: { message: "Draft ideation doc" },
+          },
+        ],
+      },
+    },
+    {
+      type: "subagent.called",
+      data: {
+        sequence: 0,
+        turnId: "wrun_1:turn_0",
+        callId: "sub_call_1",
+        name: "pmbok-specialist",
+        toolName: "pmbok-specialist",
+        sessionId: "wrun_1",
+        workflowId: "wf_1",
+        childSessionId: "wrun_child_1",
+      },
+    } as HandleMessageStreamEvent,
+    {
+      type: "input.requested",
+      data: {
+        sequence: 0,
+        stepIndex: 0,
+        turnId: "wrun_1:turn_0",
+        requests: [
+          {
+            requestId: "req_publish_dest",
+            prompt: "Where would you like to publish the project documents?",
+            display: "select",
+            options: [
+              { id: "notion", label: "Notion" },
+              { id: "linear", label: "Linear" },
+              { id: "shortcut", label: "Shortcut" },
+            ],
+            action: {
+              kind: "tool-call",
+              callId: "req_publish_dest",
+              toolName: "ask_question",
+              input: {
+                prompt: "Where would you like to publish the project documents?",
+              },
+            },
+          },
+        ],
+      },
+    } as HandleMessageStreamEvent,
+    {
+      type: "turn.completed",
+      data: { sequence: 0, turnId: "wrun_1:turn_0" },
+    },
+    {
+      type: "session.waiting",
+      data: { wait: "next-user-message", continuationToken: "tok_1" },
+    } as HandleMessageStreamEvent,
+  ];
+
+  test("keeps active input.requested unresolved when paused with no submitted response", () => {
+    const messages = reduceWith(baseSubagentInputPromptEvents);
+    const part = findToolPart(messages, "req_publish_dest");
+    assert.ok(part);
+    assert.equal(part.state, "approval-requested");
+    assert.equal(part.toolMetadata?.eve?.inputResponse, undefined);
+  });
+
+  test("applies submittedInputResponses immediately so UI unblocks while subagent runs", () => {
+    const messages = reduceWith(baseSubagentInputPromptEvents, {
+      req_publish_dest: { requestId: "req_publish_dest", optionId: "notion" },
+    });
+    const part = findToolPart(messages, "req_publish_dest");
+    assert.ok(part);
+    assert.equal(part.state, "approval-responded");
+    assert.equal(part.toolMetadata?.eve?.inputResponse?.optionId, "notion");
+  });
+
+  test("auto-resolves orphaned subagent input.requested after subagent completes", () => {
+    const fullEvents: HandleMessageStreamEvent[] = [
+      ...baseSubagentInputPromptEvents,
+      {
+        type: "subagent.completed",
+        data: {
+          callId: "sub_call_1",
+          subagentName: "pmbok-specialist",
+          output: "Unable to publish to Notion.",
+        },
+      } as HandleMessageStreamEvent,
+      {
+        type: "action.result",
+        data: {
+          sequence: 1,
+          stepIndex: 0,
+          turnId: "wrun_1:turn_0",
+          status: "completed",
+          result: {
+            kind: "subagent-result",
+            callId: "sub_call_1",
+            subagentName: "pmbok-specialist",
+            output: "Unable to publish to Notion.",
+          },
+        },
+      } as HandleMessageStreamEvent,
+      {
+        type: "message.completed",
+        data: {
+          sequence: 1,
+          stepIndex: 0,
+          turnId: "",
+          finishReason: "stop",
+          message: "Please link Notion so I can proceed.",
+        },
+      },
+      {
+        type: "turn.completed",
+        data: { sequence: 1, turnId: "" },
+      },
+      {
+        type: "session.waiting",
+        data: { wait: "next-user-message", continuationToken: "tok_1" },
+      } as HandleMessageStreamEvent,
+    ];
+
+    const messages = reduceWith(fullEvents);
+    const part = findToolPart(messages, "req_publish_dest");
+    assert.ok(part);
+    assert.equal(part.state, "approval-responded");
+    assert.equal(part.toolMetadata?.eve?.inputResponse?.text, "Answered");
+  });
+
+  test("resolves superseded input.requested while leaving a newer turn input.requested pending", () => {
+    const events: HandleMessageStreamEvent[] = [
+      ...baseSubagentInputPromptEvents,
+      {
+        type: "turn.started",
+        data: { sequence: 1, turnId: "wrun_1:turn_1" },
+      },
+      {
+        type: "input.requested",
+        data: {
+          sequence: 1,
+          stepIndex: 0,
+          turnId: "wrun_1:turn_1",
+          requests: [
+            {
+              requestId: "req_second",
+              prompt: "Confirm scope?",
+              display: "select",
+              options: [{ id: "yes", label: "Yes" }],
+              action: {
+                kind: "tool-call",
+                callId: "req_second",
+                toolName: "ask_question",
+                input: { prompt: "Confirm scope?" },
+              },
+            },
+          ],
+        },
+      } as HandleMessageStreamEvent,
+      {
+        type: "turn.completed",
+        data: { sequence: 1, turnId: "wrun_1:turn_1" },
+      },
+      {
+        type: "session.waiting",
+        data: { wait: "next-user-message", continuationToken: "tok_2" },
+      } as HandleMessageStreamEvent,
+    ];
+
+    const messages = reduceWith(events);
+    const first = findToolPart(messages, "req_publish_dest");
+    const second = findToolPart(messages, "req_second");
+    assert.ok(first);
+    assert.ok(second);
+    assert.equal(first.state, "approval-responded");
+    assert.equal(second.state, "approval-requested");
+    assert.equal(second.toolMetadata?.eve?.inputResponse, undefined);
   });
 });

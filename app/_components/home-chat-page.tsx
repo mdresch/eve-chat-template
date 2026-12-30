@@ -41,6 +41,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { WorkspaceArtifactKind } from "@/lib/canvas/types";
+import { joinVfsPath } from "@/lib/canvas/vfs";
 import type { WorkspaceArtifactSummaryDto } from "@/lib/db/artifacts";
 import {
   CANVAS_AGENTS,
@@ -611,9 +612,19 @@ export function HomeChatPage() {
                       return (
                         <Link
                           className="flex w-full items-center gap-2 border-b border-border/60 py-2 text-left text-xs text-foreground/85 transition-colors last:border-0 hover:text-foreground"
-                          href={`/chat/${artifact.chatId}?artifact=${encodeURIComponent(artifact.id)}`}
+                          href={
+                            artifact.chatId
+                              ? `/chat/${artifact.chatId}?artifact=${encodeURIComponent(artifact.id)}`
+                              : `/library?path=${encodeURIComponent(
+                                  joinVfsPath(artifact.folderPath, artifact.fileName),
+                                )}`
+                          }
                           key={artifact.id}
-                          onClick={() => setActiveChatId(artifact.chatId)}
+                          onClick={() => {
+                            if (artifact.chatId) {
+                              setActiveChatId(artifact.chatId);
+                            }
+                          }}
                         >
                           <Badge
                             className="shrink-0 px-1.5 py-0 text-[9px]"

@@ -45,8 +45,9 @@ import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   appendUniqueStreamEvent,
+  buildReducerEvents,
   mergeStreamEventLogs,
-  sanitizeEventsForReducer,
+  type SubmittedInputResponse,
 } from "@/lib/chat/event-merge";
 import {
   extractContinuationTokenFromEvents,
@@ -147,6 +148,7 @@ const LIVE_STREAM_WATCHDOG_POLL_MS = 5_000;
 // while a turn is open and we don't have a name yet, so the sidebar/header
 // icon can appear well before the turn finishes.
 const SANDBOX_POLL_INTERVAL_MS = 4_000;
+const CHAT_PERSIST_TIMEOUT_MS = 15_000;
 
 function createPersistedClientSession({
   getActiveChatSession,
@@ -700,11 +702,12 @@ function statusFromSettledEvents(events: readonly HandleMessageStreamEvent[]) {
 
 function reduceEventsToMessageData(
   events: readonly HandleMessageStreamEvent[],
+  submittedInputResponses?: Readonly<Record<string, SubmittedInputResponse>>,
 ): EveMessageData {
   const reducer = defaultMessageReducer();
   let data = reducer.initial();
 
-  for (const event of sanitizeEventsForReducer(events)) {
+  for (const event of buildReducerEvents(events, submittedInputResponses)) {
     data = reducer.reduce(data, event);
   }
 
@@ -743,6 +746,7 @@ async function postChatEvents(chatId: string, events: readonly ChatEventBatchEnt
     body: JSON.stringify({ events }),
     headers: { "Content-Type": "application/json" },
     method: "POST",
+    signal: AbortSignal.timeout(CHAT_PERSIST_TIMEOUT_MS),
   });
 
   if (!response.ok) {
@@ -764,6 +768,7 @@ async function postChatSnapshot(
     body: JSON.stringify({ events, session }),
     headers: { "Content-Type": "application/json" },
     method: "POST",
+    signal: AbortSignal.timeout(CHAT_PERSIST_TIMEOUT_MS),
   });
 
   if (!response.ok) {
@@ -782,6 +787,7 @@ async function postSkipChatAuthorization(
     body: JSON.stringify({ events, session }),
     headers: { "Content-Type": "application/json" },
     method: "POST",
+    signal: AbortSignal.timeout(CHAT_PERSIST_TIMEOUT_MS),
   });
   const body = (await response.json().catch(() => null)) as {
     readonly chat?: { readonly id: string; readonly title: string; readonly updatedAt: string };
@@ -960,6 +966,9 @@ export function AgentChatSession({
   const [isFinalizingTurn, setIsFinalizingTurn] = useState(false);
   const [streamEvents, setStreamEvents] = useState<HandleMessageStreamEvent[]>([]);
   const [localEvents, setLocalEvents] = useState<HandleMessageStreamEvent[]>([]);
+  const [submittedInputResponses, setSubmittedInputResponses] = useState<
+    Readonly<Record<string, SubmittedInputResponse>>
+  >({});
   const [polledSandboxContainerName, setPolledSandboxContainerName] = useState<string | null>(
     null,
   );
@@ -1312,7 +1321,10 @@ export function AgentChatSession({
     () => mergeLocalEvents(baseDisplayEvents, localEvents),
     [baseDisplayEvents, localEvents],
   );
-  const displayData = useMemo(() => reduceEventsToMessageData(displayEvents), [displayEvents]);
+  const displayData = useMemo(
+    () => reduceEventsToMessageData(displayEvents, submittedInputResponses),
+    [displayEvents, submittedInputResponses],
+  );
   const displayMessages = displayData.messages;
   const turnDetailsByTurnId = useMemo(
     () => extractTurnDetailsMap(displayEvents),
@@ -1364,10 +1376,22 @@ export function AgentChatSession({
     }
 
     let cancelled = false;
+    let inFlight = false;
+    let activeController: AbortController | null = null;
 
     const poll = async () => {
+      if (inFlight || cancelled) {
+        return;
+      }
+      inFlight = true;
+      const controller = new AbortController();
+      activeController = controller;
+      const timeoutId = window.setTimeout(() => controller.abort(), SANDBOX_POLL_INTERVAL_MS);
+
       try {
-        const response = await fetch(`/api/chats/${encodeURIComponent(chatIdForPoll)}`);
+        const response = await fetch(`/api/chats/${encodeURIComponent(chatIdForPoll)}`, {
+          signal: controller.signal,
+        });
 
         if (!response.ok || cancelled) {
           return;
@@ -1389,6 +1413,12 @@ export function AgentChatSession({
         });
       } catch {
         // Best-effort — the interval below retries.
+      } finally {
+        window.clearTimeout(timeoutId);
+        if (activeController === controller) {
+          activeController = null;
+        }
+        inFlight = false;
       }
     };
 
@@ -1399,6 +1429,7 @@ export function AgentChatSession({
     return () => {
       cancelled = true;
       clearInterval(interval);
+      activeController?.abort();
     };
   }, [hasOpenTurn, sandboxContainerName, touchChat]);
 
@@ -1426,7 +1457,9 @@ export function AgentChatSession({
   const isChatRoute = Boolean(shellActiveChatId || chatId);
   const awaitingNextTurn =
     !hasOpenTurn &&
-    (Boolean(pendingMessage || localPendingMessage) || agent.status === "submitted");
+    (Boolean(pendingMessage || localPendingMessage) ||
+      agent.status === "submitted" ||
+      agent.status === "streaming");
   const showThinking =
     !isWaitingForAuthorization &&
     !isWaitingForInput &&
@@ -1463,6 +1496,7 @@ export function AgentChatSession({
     setResumedEvents([]);
     setStreamEvents([]);
     setLocalEvents([]);
+    setSubmittedInputResponses({});
     setPolledSandboxContainerName(null);
     setActiveTemplateMeta(null);
     stopFinalizingTurn();
@@ -1675,14 +1709,35 @@ export function AgentChatSession({
         return;
       }
 
-      if (!activeChatIdRef.current) {
+      const chatId = activeChatIdRef.current;
+      if (!chatId) {
         setClientError("Start a chat before responding.");
         return;
       }
 
+      const rollbackResponses = () => {
+        setSubmittedInputResponses((prev) => {
+          const next = { ...prev };
+          for (const response of responses) {
+            delete next[response.requestId];
+          }
+          return next;
+        });
+      };
+
+      setSubmittedInputResponses((prev) => {
+        const next = { ...prev };
+        for (const response of responses) {
+          next[response.requestId] = response;
+        }
+        return next;
+      });
+      setClientError(null);
+
       const limit = await checkSendLimitAction();
 
       if (!limit.allowed) {
+        rollbackResponses();
         setClientError(`${limit.message} Retry in ${limit.retryAfter}s.`);
         return;
       }
@@ -1691,13 +1746,36 @@ export function AgentChatSession({
         sendGenerationRef.current += 1;
         lastSendErrorRef.current = null;
         startFinalizingTurn();
+        touchChat({
+          id: chatId,
+          status: "generating",
+          title: currentTitleRef.current,
+          updatedAt: new Date().toISOString(),
+        });
         await agent.send({ inputResponses: responses });
+
+        const sendError = lastSendErrorRef.current as Error | null;
+        if (sendError) {
+          lastSendErrorRef.current = null;
+          rollbackResponses();
+          stopFinalizingTurn();
+          setClientError(sendError.message);
+        }
       } catch (error) {
+        rollbackResponses();
         stopFinalizingTurn();
         setClientError(error instanceof Error ? error.message : "Failed to send response.");
       }
     },
-    [agent, isTurnBlocked, requestSignIn, startFinalizingTurn, stopFinalizingTurn, viewer],
+    [
+      agent,
+      isTurnBlocked,
+      requestSignIn,
+      startFinalizingTurn,
+      stopFinalizingTurn,
+      touchChat,
+      viewer,
+    ],
   );
 
   const handleSkipAuthorization = useCallback(
@@ -1837,6 +1915,7 @@ export function AgentChatSession({
       }
       setStreamEvents([]);
       setLocalEvents([]);
+      setSubmittedInputResponses({});
       setPolledSandboxContainerName(null);
       setIsResuming(false);
       stopFinalizingTurn();

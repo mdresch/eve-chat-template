@@ -35,11 +35,18 @@ export function SandboxTelemetryBadge({
     }
 
     let isMounted = true;
+    let activeController: AbortController | null = null;
+    let nextTimer: number | null = null;
 
     async function fetchTelemetry() {
+      const controller = new AbortController();
+      activeController = controller;
+      const timeoutId = window.setTimeout(() => controller.abort(), 4500);
+
       try {
         const res = await fetch(
           `/api/sandbox/telemetry?containerName=${encodeURIComponent(target!)}`,
+          { signal: controller.signal },
         );
         if (res.ok) {
           const data = (await res.json()) as SandboxTelemetry;
@@ -48,23 +55,28 @@ export function SandboxTelemetryBadge({
           }
         }
       } catch {
-        // Ignore network hiccups
+        // Ignore aborts and transient network hiccups
+      } finally {
+        window.clearTimeout(timeoutId);
+        if (activeController === controller) {
+          activeController = null;
+        }
+        // Schedule sequentially only after the previous request settles so
+        // slow Docker probes cannot stack overlapping HTTP/1.1 requests.
+        if (isMounted && isRunning) {
+          nextTimer = window.setTimeout(() => void fetchTelemetry(), 5000);
+        }
       }
     }
 
     void fetchTelemetry();
 
-    // Poll every 3s while agent is running/streaming
-    if (isRunning) {
-      const interval = window.setInterval(fetchTelemetry, 3000);
-      return () => {
-        isMounted = false;
-        window.clearInterval(interval);
-      };
-    }
-
     return () => {
       isMounted = false;
+      if (nextTimer !== null) {
+        window.clearTimeout(nextTimer);
+      }
+      activeController?.abort();
     };
   }, [containerName, autoDiscover, isRunning]);
 

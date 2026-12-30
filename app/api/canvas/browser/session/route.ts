@@ -118,7 +118,7 @@ export async function POST(request: Request) {
 
   const session = await startOrAttachRemoteBrowserSession({
     userId: ctx.viewer.id,
-    chatId: ctx.artifact.chatId,
+    chatId: ctx.artifact.chatId ?? "",
     artifactId: ctx.artifact.id,
     url: parsed.data.url ?? content?.url ?? "",
     title: content?.title ?? ctx.artifact.title,

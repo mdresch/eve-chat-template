@@ -210,10 +210,14 @@ export type WorkspaceArtifactVersionDto = {
 
 export type WorkspaceArtifactWithVersionsDto = {
   readonly id: string;
-  readonly chatId: string;
+  readonly chatId: string | null;
   readonly userId: string;
   readonly kind: WorkspaceArtifactKind;
   readonly title: string;
+  readonly folderPath?: string;
+  readonly fileName?: string;
+  readonly starred?: boolean;
+  readonly tags?: readonly string[];
   readonly activeVersionId: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;

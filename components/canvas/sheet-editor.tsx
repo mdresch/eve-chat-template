@@ -56,6 +56,7 @@ import {
   exportWorkbookToXlsxBlob,
   importXlsxBufferToWorkbook,
 } from "@/lib/canvas/sheet-xlsx";
+import { getCanvasStarterTemplatesByKind } from "@/lib/canvas/starter-templates";
 import type {
   SheetCanvasContent,
   SheetCellData,
@@ -542,6 +543,34 @@ export default function SheetEditor({
             <UploadIcon className="size-3" />
             Import
           </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button size="xs" type="button" variant="outline">
+                Templates
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-64">
+              {getCanvasStarterTemplatesByKind("sheet").map((tpl) => (
+                <DropdownMenuItem
+                  key={tpl.id}
+                  onSelect={() => {
+                    const next = tpl.createContent() as SheetCanvasContent;
+                    onChangeContent(next, `Loaded ${tpl.label} template`);
+                    setActiveSheetId(next.sheets[0]?.id ?? "");
+                    setAnchor({ col: 0, row: 0 });
+                    setFocus({ col: 0, row: 0 });
+                  }}
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium">{tpl.label}</div>
+                    <div className="line-clamp-2 text-[11px] text-muted-foreground">
+                      {tpl.description}
+                    </div>
+                  </div>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button size="xs" type="button" variant="outline">

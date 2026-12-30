@@ -39,6 +39,8 @@ import {
   CANVAS_KIND_REGISTRY,
   type CanvasCrossArtifactAction,
 } from "@/components/canvas/registry";
+import { CopyMoveDialog } from "@/components/library/copy-move-dialog";
+import { LibraryPickerDialog } from "@/components/library/library-picker-dialog";
 import { ChatComposer, type ChatComposerHandle } from "@/components/chat/composer";
 import { PromptQueueBadge } from "@/components/chat/prompt-queue-badge";
 import { Badge } from "@/components/ui/badge";
@@ -159,6 +161,17 @@ export function SessionChatPage({
   >(undefined);
   const [deepLinkArtifactId, setDeepLinkArtifactId] = useState<string | null>(null);
   const handledDeepLinkRef = useRef<string | null>(null);
+  const [libraryPickerOpen, setLibraryPickerOpen] = useState(false);
+  const [copyMoveTarget, setCopyMoveTarget] = useState<{
+    readonly artifact: {
+      readonly id: string;
+      readonly title: string;
+      readonly folderPath: string;
+      readonly fileName: string;
+    };
+    readonly mode: "copy" | "move";
+  } | null>(null);
+  const [libraryFolderPaths, setLibraryFolderPaths] = useState<string[]>([]);
 
   const controllerRef = useRef<AgentChatController | null>(null);
   const composerRef = useRef<ChatComposerHandle>(null);
@@ -1018,6 +1031,29 @@ export function SessionChatPage({
     [artifacts, chatId, isProvisionalChat, openCanvasPanel, upsertArtifact, viewer],
   );
 
+  const openCopyMoveDialog = useCallback(
+    (artifact: WorkspaceArtifactWithVersionsDto, mode: "copy" | "move") => {
+      setCopyMoveTarget({
+        mode,
+        artifact: {
+          id: artifact.id,
+          title: artifact.title,
+          folderPath: artifact.folderPath ?? "/",
+          fileName: artifact.fileName ?? "",
+        },
+      });
+      void fetch("/api/library?recursive=true")
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data: { readonly folders?: { readonly path: string }[] } | null) => {
+          if (data?.folders) {
+            setLibraryFolderPaths(data.folders.map((f) => f.path));
+          }
+        })
+        .catch(() => {});
+    },
+    [],
+  );
+
   const handleAskEve = useCallback((promptHint?: string) => {
     setMobilePane("chat");
     setCanvasExpanded(false);
@@ -1770,9 +1806,12 @@ export function SessionChatPage({
                   setCanvasExpanded(false);
                   setMobilePane("chat");
                 }}
+                onCopyArtifactToLibrary={(art) => openCopyMoveDialog(art, "copy")}
                 onCreateArtifact={handleCreateArtifact}
                 onCrossArtifactAction={handleCrossArtifactAction}
                 onDeleteArtifact={handleDeleteArtifact}
+                onMoveArtifact={(art) => openCopyMoveDialog(art, "move")}
+                onOpenFromLibrary={() => setLibraryPickerOpen(true)}
                 onRenameArtifact={handleRenameArtifact}
                 onRestoreVersion={handleRestoreVersion}
                 onSelectArtifact={(id) => {
@@ -1787,6 +1826,33 @@ export function SessionChatPage({
           </section>
         ) : null}
       </div>
+
+      <LibraryPickerDialog
+        chatId={chatId}
+        onOpenChange={setLibraryPickerOpen}
+        onPicked={(picked) => {
+          upsertArtifact(picked);
+          openCanvasPanel(picked.id);
+        }}
+        open={libraryPickerOpen}
+      />
+
+      <CopyMoveDialog
+        artifact={copyMoveTarget?.artifact ?? null}
+        folders={libraryFolderPaths}
+        mode={copyMoveTarget?.mode ?? "copy"}
+        onComplete={(updated) => {
+          upsertArtifact(updated);
+          if (copyMoveTarget?.mode === "copy" && updated.chatId === chatId) {
+            openCanvasPanel(updated.id);
+          }
+        }}
+        onOpenChange={(open) => {
+          if (!open) setCopyMoveTarget(null);
+        }}
+        open={Boolean(copyMoveTarget)}
+        targetChatId={copyMoveTarget?.mode === "copy" ? chatId : null}
+      />
 
       <div className="hidden" aria-hidden>
         {children}

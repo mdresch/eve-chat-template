@@ -1,8 +1,12 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import {
   CheckIcon,
+  CopyIcon,
+  FolderInputIcon,
+  FolderTreeIcon,
   HistoryIcon,
   Loader2Icon,
   Maximize2Icon,
@@ -33,6 +37,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
@@ -44,6 +49,7 @@ import type {
   WorkspaceArtifactVersionDto,
   WorkspaceArtifactWithVersionsDto,
 } from "@/lib/canvas/types";
+import { joinVfsPath } from "@/lib/canvas/vfs";
 import { cn } from "@/lib/utils";
 
 export type CanvasSaveState = "idle" | "saving" | "saved" | "error";
@@ -56,9 +62,12 @@ export function CanvasHost({
   onChangeContent,
   onCheckpoint,
   onClose,
+  onCopyArtifactToLibrary,
   onCreateArtifact,
   onCrossArtifactAction,
   onDeleteArtifact,
+  onMoveArtifact,
+  onOpenFromLibrary,
   onRenameArtifact,
   onRestoreVersion,
   onSelectArtifact,
@@ -77,11 +86,14 @@ export function CanvasHost({
   ) => void;
   readonly onCheckpoint: (artifactId: string) => void | Promise<void>;
   readonly onClose: () => void;
+  readonly onCopyArtifactToLibrary?: (artifact: WorkspaceArtifactWithVersionsDto) => void;
   readonly onCreateArtifact: (kind: WorkspaceArtifactKind) => void | Promise<void>;
   readonly onCrossArtifactAction?: (
     action: CanvasCrossArtifactAction,
   ) => void | Promise<void>;
   readonly onDeleteArtifact: (artifactId: string) => void | Promise<void>;
+  readonly onMoveArtifact?: (artifact: WorkspaceArtifactWithVersionsDto) => void;
+  readonly onOpenFromLibrary?: () => void;
   readonly onRenameArtifact: (artifactId: string, title: string) => void | Promise<void>;
   readonly onRestoreVersion: (artifactId: string, versionId: string) => void | Promise<void>;
   readonly onSelectArtifact: (artifactId: string) => void;
@@ -178,6 +190,20 @@ export function CanvasHost({
                   </DropdownMenuItem>
                 );
               })}
+              {onOpenFromLibrary ? (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={onOpenFromLibrary}>
+                    <FolderTreeIcon className="size-4 text-muted-foreground" />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-medium">Open from Library…</div>
+                      <div className="truncate text-[11px] text-muted-foreground">
+                        Attach or copy a saved virtual file
+                      </div>
+                    </div>
+                  </DropdownMenuItem>
+                </>
+              ) : null}
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
@@ -262,9 +288,58 @@ export function CanvasHost({
                   <>v{activeVersion.versionNumber}</>
                 )}
               </span>
+              {activeArtifact.fileName ? (
+                <Link
+                  className="hidden max-w-44 shrink-0 truncate rounded border border-border/60 bg-muted/40 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground xl:inline-flex"
+                  href={`/library?path=${encodeURIComponent(
+                    joinVfsPath(
+                      activeArtifact.folderPath ?? "/",
+                      activeArtifact.fileName,
+                    ),
+                  )}`}
+                  title="Open in Library"
+                >
+                  {joinVfsPath(
+                    activeArtifact.folderPath ?? "/",
+                    activeArtifact.fileName,
+                  )}
+                </Link>
+              ) : null}
             </div>
 
             <div className="flex shrink-0 items-center gap-1">
+              {onMoveArtifact || onCopyArtifactToLibrary ? (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      aria-label="Library folder actions"
+                      size="icon-xs"
+                      type="button"
+                      variant="ghost"
+                    >
+                      <FolderInputIcon className="size-3.5" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-48">
+                    {onMoveArtifact ? (
+                      <DropdownMenuItem
+                        onSelect={() => onMoveArtifact(activeArtifact)}
+                      >
+                        <FolderInputIcon className="size-3.5" />
+                        Move to folder…
+                      </DropdownMenuItem>
+                    ) : null}
+                    {onCopyArtifactToLibrary ? (
+                      <DropdownMenuItem
+                        onSelect={() => onCopyArtifactToLibrary(activeArtifact)}
+                      >
+                        <CopyIcon className="size-3.5" />
+                        Copy to Library path…
+                      </DropdownMenuItem>
+                    ) : null}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              ) : null}
               {onAskEve ? (
                 <Button
                   onClick={() =>

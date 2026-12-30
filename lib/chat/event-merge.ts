@@ -1,4 +1,13 @@
-import type { HandleMessageStreamEvent } from "eve/client";
+import type {
+  EveAgentReducerEvent,
+  HandleMessageStreamEvent,
+} from "eve/client";
+
+export type SubmittedInputResponse = {
+  readonly requestId: string;
+  readonly optionId?: string;
+  readonly text?: string;
+};
 
 function canonicalizeValue(value: unknown): unknown {
   if (value === null || typeof value !== "object") {
@@ -254,4 +263,104 @@ export function sanitizeEventsForReducer(
   }
 
   return result;
+}
+
+/**
+ * Produces the event list passed to eve's defaultMessageReducer without
+ * mutating the persisted wire event log.
+ *
+ * Synthesizes client-only `client.input.responded` events for:
+ * 1. Responses the user just submitted in this browser session (since eve's
+ *    server stream never echoes `client.input.responded`).
+ * 2. Orphaned `input.requested` prompts from subagent calls whose parent turn
+ *    paused and later resumed/completed (after reload, no client state remains
+ *    and the server never emits `action.result` for the subagent's internal
+ *    `ask_question` callId).
+ */
+export function buildReducerEvents(
+  events: readonly HandleMessageStreamEvent[],
+  submittedInputResponses?: Readonly<Record<string, SubmittedInputResponse>>,
+): EveAgentReducerEvent[] {
+  const sanitized = sanitizeEventsForReducer(events);
+  const pendingRequests = new Map<
+    string,
+    { callId: string; paused: boolean; superseded: boolean }
+  >();
+
+  for (const event of sanitized) {
+    switch (event.type) {
+      case "input.requested": {
+        for (const req of event.data.requests) {
+          pendingRequests.set(req.requestId, {
+            callId: req.action.callId,
+            paused: false,
+            superseded: false,
+          });
+        }
+        break;
+      }
+      case "turn.completed":
+      case "turn.cancelled":
+      case "session.waiting":
+      case "session.completed":
+      case "turn.failed":
+      case "session.failed": {
+        for (const entry of pendingRequests.values()) {
+          entry.paused = true;
+        }
+        break;
+      }
+      case "action.result": {
+        const resultCallId = event.data.result.callId;
+        for (const [requestId, entry] of pendingRequests) {
+          if (entry.callId === resultCallId) {
+            pendingRequests.delete(requestId);
+          } else if (entry.paused) {
+            entry.superseded = true;
+          }
+        }
+        break;
+      }
+      case "turn.started":
+      case "message.received":
+      case "subagent.completed":
+      case "step.started":
+      case "message.appended":
+      case "message.completed": {
+        for (const entry of pendingRequests.values()) {
+          if (entry.paused) {
+            entry.superseded = true;
+          }
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  const resolvedResponses: SubmittedInputResponse[] = [];
+  for (const [requestId, entry] of pendingRequests) {
+    const submitted = submittedInputResponses?.[requestId];
+    if (submitted) {
+      resolvedResponses.push(submitted);
+    } else if (entry.superseded) {
+      resolvedResponses.push({ requestId, text: "Answered" });
+    }
+  }
+
+  if (resolvedResponses.length === 0) {
+    return sanitized;
+  }
+
+  return [
+    ...sanitized,
+    {
+      type: "client.input.responded",
+      data: {
+        createdAt: 0,
+        responses: resolvedResponses,
+      },
+    },
+  ];
 }

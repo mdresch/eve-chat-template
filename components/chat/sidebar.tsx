@@ -4,6 +4,7 @@ import {
   ArrowRightIcon,
   ContainerIcon,
   EllipsisIcon,
+  FolderTreeIcon,
   LayoutTemplateIcon,
   PanelLeftIcon,
   PlusIcon,
@@ -337,8 +338,12 @@ function SidebarNavLinksView({
   readonly pathname: string | null;
 }) {
   const templatesActive = pathname === "/templates";
+  const libraryActive = pathname === "/library";
   const newSessionActive =
-    activeChatId === null && pathname !== "/templates" && pathname !== "/settings";
+    activeChatId === null &&
+    pathname !== "/templates" &&
+    pathname !== "/library" &&
+    pathname !== "/settings";
 
   return (
     <>
@@ -356,6 +361,17 @@ function SidebarNavLinksView({
         <PlusIcon className="size-4" />
         New session
       </button>
+      <Link
+        className={cn(
+          "flex h-8 items-center gap-2 rounded-md px-2 text-left text-sm transition-colors",
+          libraryActive ? activeRowClass : inactiveRowClass,
+        )}
+        href="/library"
+        onClick={() => onNavigate?.(null)}
+      >
+        <FolderTreeIcon className="size-4" />
+        Library
+      </Link>
       <Link
         className={cn(
           "flex h-8 items-center gap-2 rounded-md px-2 text-left text-sm transition-colors",

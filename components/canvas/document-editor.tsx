@@ -56,6 +56,7 @@ import {
   markdownToDocumentHtml,
 } from "@/lib/canvas/document-markdown";
 import type { DocumentCanvasContent } from "@/lib/canvas/types";
+import { getCanvasStarterTemplatesByKind } from "@/lib/canvas/starter-templates";
 import { cn } from "@/lib/utils";
 
 function triggerDownload(blob: Blob, filename: string) {
@@ -359,6 +360,33 @@ export default function DocumentEditor({
             () => setOutlineOpen((prev) => !prev),
             outlineOpen,
           )}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button size="xs" type="button" variant="outline">
+                Templates
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-64">
+              {getCanvasStarterTemplatesByKind("document").map((tpl) => (
+                <DropdownMenuItem
+                  key={tpl.id}
+                  onSelect={() =>
+                    onChangeContent(
+                      tpl.createContent(),
+                      `Loaded ${tpl.label} template`,
+                    )
+                  }
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium">{tpl.label}</div>
+                    <div className="line-clamp-2 text-[11px] text-muted-foreground">
+                      {tpl.description}
+                    </div>
+                  </div>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button size="xs" type="button" variant="outline">

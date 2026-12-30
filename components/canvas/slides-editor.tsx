@@ -37,6 +37,7 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { exportDeckToPptxBlob } from "@/lib/canvas/slides-pptx";
+import { getCanvasStarterTemplatesByKind } from "@/lib/canvas/starter-templates";
 import {
   SLIDE_LAYOUTS,
   SLIDE_THEMES,
@@ -328,6 +329,32 @@ export default function SlidesEditor({
             <PlayIcon className="size-3" />
             Present
           </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button size="xs" type="button" variant="outline">
+                Templates
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-64">
+              {getCanvasStarterTemplatesByKind("slides").map((tpl) => (
+                <DropdownMenuItem
+                  key={tpl.id}
+                  onSelect={() => {
+                    const next = tpl.createContent() as SlidesCanvasContent;
+                    onChangeContent(next, `Loaded ${tpl.label} template`);
+                    setActiveSlideId(next.slides[0]?.id ?? "");
+                  }}
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium">{tpl.label}</div>
+                    <div className="line-clamp-2 text-[11px] text-muted-foreground">
+                      {tpl.description}
+                    </div>
+                  </div>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button size="xs" type="button" variant="outline">

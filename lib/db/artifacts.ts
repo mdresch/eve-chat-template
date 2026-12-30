@@ -8,11 +8,18 @@ import {
   type WorkspaceArtifactVersionDto,
   type WorkspaceArtifactWithVersionsDto,
 } from "@/lib/canvas/types";
+import {
+  getAncestorFolderPaths,
+  normalizeFolderPath,
+  resolveCollisionFileName,
+  slugifyFileName,
+} from "@/lib/canvas/vfs";
 import { db } from "@/lib/db/client";
 import {
   chat,
   workspaceArtifact,
   workspaceArtifactVersion,
+  workspaceFolder,
   type WorkspaceArtifact,
   type WorkspaceArtifactVersion,
 } from "@/lib/db/schema";
@@ -22,14 +29,15 @@ export function isArtifactSchemaMissingError(error: unknown): boolean {
     return false;
   }
   const err = error as { code?: unknown; message?: unknown; cause?: unknown };
-  if (err.code === "42P01") {
+  if (err.code === "42P01" || err.code === "42703") {
     return true;
   }
   const message = typeof err.message === "string" ? err.message : "";
   if (
-    /relation "(?:workspace_artifact|workspace_artifact_version)" does not exist/i.test(
+    /relation "(?:workspace_artifact|workspace_artifact_version|workspace_folder)" does not exist/i.test(
       message,
-    )
+    ) ||
+    /column "(?:folder_path|file_name|starred|tags)" does not exist/i.test(message)
   ) {
     return true;
   }
@@ -59,10 +67,14 @@ function toArtifactDto(
 ): WorkspaceArtifactWithVersionsDto {
   return {
     id: row.id,
-    chatId: row.chatId,
+    chatId: row.chatId ?? null,
     userId: row.userId,
     kind: row.kind,
     title: row.title,
+    folderPath: row.folderPath ?? "/",
+    fileName: row.fileName ?? slugifyFileName(row.title, row.kind),
+    starred: Boolean(row.starred),
+    tags: Array.isArray(row.tags) ? row.tags : [],
     activeVersionId: row.activeVersionId ?? null,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
@@ -163,32 +175,76 @@ export async function getArtifactWithVersions(
 export async function createArtifact(
   userId: string,
   input: {
-    readonly chatId: string;
+    readonly chatId?: string | null;
     readonly kind: WorkspaceArtifactKind;
     readonly title: string;
     readonly content: WorkspaceArtifactContent;
     readonly author?: WorkspaceArtifactAuthor;
     readonly summary?: string | null;
+    readonly folderPath?: string;
+    readonly fileName?: string;
+    readonly starred?: boolean;
+    readonly tags?: readonly string[];
   },
 ): Promise<WorkspaceArtifactWithVersionsDto> {
-  await assertChatOwned(userId, input.chatId);
+  if (input.chatId) {
+    await assertChatOwned(userId, input.chatId);
+  }
 
   if (!isValidArtifactContent(input.content, input.kind)) {
     throw new Error(`Invalid content payload for artifact kind "${input.kind}".`);
   }
 
+  const folderRes = normalizeFolderPath(input.folderPath ?? "/");
+  if (!folderRes.ok) {
+    throw new Error(folderRes.error);
+  }
+  const folderPath = folderRes.path;
+
+  if (folderPath !== "/") {
+    const ancestors = getAncestorFolderPaths(folderPath);
+    for (const ancestor of ancestors) {
+      await db
+        .insert(workspaceFolder)
+        .values({
+          id: randomUUID(),
+          userId,
+          path: ancestor,
+        })
+        .onConflictDoNothing();
+    }
+  }
+
+  const safeTitle = input.title.trim() || "Untitled";
+  const desiredFileName = input.fileName?.trim() || slugifyFileName(safeTitle, input.kind);
+
+  const existingInFolder = await db
+    .select({ fileName: workspaceArtifact.fileName })
+    .from(workspaceArtifact)
+    .where(
+      and(
+        eq(workspaceArtifact.userId, userId),
+        eq(workspaceArtifact.folderPath, folderPath),
+      ),
+    );
+  const existingNames = new Set(existingInFolder.map((row) => row.fileName));
+  const resolvedFileName = resolveCollisionFileName(desiredFileName, existingNames);
+
   const artifactId = randomUUID();
   const versionId = randomUUID();
-  const safeTitle = input.title.trim() || "Untitled";
 
   const [createdArtifact] = await db
     .insert(workspaceArtifact)
     .values({
       id: artifactId,
-      chatId: input.chatId,
+      chatId: input.chatId ?? null,
       userId,
       kind: input.kind,
       title: safeTitle,
+      folderPath,
+      fileName: resolvedFileName,
+      starred: Boolean(input.starred),
+      tags: input.tags ? [...input.tags] : [],
       activeVersionId: versionId,
     })
     .returning();
@@ -473,9 +529,13 @@ export async function renameArtifact(
 
 export type WorkspaceArtifactSummaryDto = {
   readonly id: string;
-  readonly chatId: string;
+  readonly chatId: string | null;
   readonly kind: WorkspaceArtifactKind;
   readonly title: string;
+  readonly folderPath: string;
+  readonly fileName: string;
+  readonly starred: boolean;
+  readonly tags: readonly string[];
   readonly updatedAt: string;
   readonly activeVersionNumber: number;
 };
@@ -491,6 +551,10 @@ export async function listRecentArtifactsByUser(
       chatId: workspaceArtifact.chatId,
       kind: workspaceArtifact.kind,
       title: workspaceArtifact.title,
+      folderPath: workspaceArtifact.folderPath,
+      fileName: workspaceArtifact.fileName,
+      starred: workspaceArtifact.starred,
+      tags: workspaceArtifact.tags,
       updatedAt: workspaceArtifact.updatedAt,
       activeVersionId: workspaceArtifact.activeVersionId,
     })
@@ -518,9 +582,13 @@ export async function listRecentArtifactsByUser(
     }
     summaries.push({
       id: row.id,
-      chatId: row.chatId,
+      chatId: row.chatId ?? null,
       kind: row.kind,
       title: row.title,
+      folderPath: row.folderPath ?? "/",
+      fileName: row.fileName ?? slugifyFileName(row.title, row.kind),
+      starred: Boolean(row.starred),
+      tags: Array.isArray(row.tags) ? row.tags : [],
       updatedAt: row.updatedAt.toISOString(),
       activeVersionNumber,
     });
