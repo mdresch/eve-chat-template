@@ -74,6 +74,15 @@ import {
   type WorkspaceArtifactWithVersionsDto,
 } from "@/lib/canvas/types";
 import {
+  canDispatchQueuedPrompt,
+  dequeuePrompt,
+  enqueuePrompt,
+  getPromptQueueStatusLabel,
+  removeQueuedPrompt,
+  requeuePromptAtFront,
+  type QueuedPrompt,
+} from "@/lib/chat/prompt-queue";
+import {
   clearPendingChatMessage,
   isProvisionalChatId,
   readPendingChatEntry,
@@ -143,7 +152,8 @@ export function SessionChatPage({
   const [pendingTemplateMeta, setPendingTemplateMeta] = useState<
     TemplateExecutionMetadata | undefined
   >(undefined);
-  const [promptQueue, setPromptQueue] = useState<string[]>([]);
+  const [promptQueue, setPromptQueue] = useState<QueuedPrompt[]>([]);
+  const [queuePausedReason, setQueuePausedReason] = useState<string | null>(null);
   const [isDispatchingQueue, setIsDispatchingQueue] = useState(false);
   const [clientError, setClientError] = useState<string | null>(null);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
@@ -215,6 +225,7 @@ export function SessionChatPage({
     setPendingUserMessage(null);
     setPendingTemplateMeta(undefined);
     setPromptQueue([]);
+    setQueuePausedReason(null);
     setIsDispatchingQueue(false);
     setArtifacts([]);
     setActiveArtifactId(null);
@@ -554,16 +565,18 @@ export function SessionChatPage({
 
   useEffect(() => {
     if (
-      promptQueue.length === 0 ||
-      isDispatchingQueue ||
-      isDispatchingRef.current ||
-      controllerStatus.isBusy ||
-      controllerStatus.isFinalizing ||
-      controllerStatus.isDisabled ||
-      controllerStatus.isWaitingForInput ||
-      Boolean(pendingUserMessage) ||
-      isLoadingChat ||
-      !controllerReady
+      !canDispatchQueuedPrompt({
+        queueLength: promptQueue.length,
+        isDispatching: isDispatchingQueue || isDispatchingRef.current,
+        isPaused: Boolean(queuePausedReason),
+        isBusy: controllerStatus.isBusy,
+        isFinalizing: Boolean(controllerStatus.isFinalizing),
+        isDisabled: controllerStatus.isDisabled,
+        isWaitingForInput: Boolean(controllerStatus.isWaitingForInput),
+        hasPendingUserMessage: Boolean(pendingUserMessage),
+        isLoadingChat,
+        controllerReady,
+      })
     ) {
       return;
     }
@@ -573,23 +586,30 @@ export function SessionChatPage({
       return;
     }
 
-    const nextPrompt = promptQueue[0];
-    if (!nextPrompt) {
+    const { next: nextItem, rest } = dequeuePrompt(promptQueue);
+    if (!nextItem) {
       return;
     }
 
-    setPromptQueue((prev) => prev.slice(1));
+    setPromptQueue(rest);
     isDispatchingRef.current = true;
     setIsDispatchingQueue(true);
 
     void (async () => {
       try {
-        await controller.sendMessage(nextPrompt, {
-          clearDraft: () => {},
-          restoreDraft: (failedPrompt) => {
-            setDraft((current) => (current ? current : failedPrompt));
+        await controller.sendMessage(
+          nextItem.text,
+          {
+            clearDraft: () => {},
+            restoreDraft: () => {
+              setPromptQueue((prev) => requeuePromptAtFront(prev, nextItem));
+              setQueuePausedReason("last send failed — retry when ready");
+            },
           },
-        });
+          nextItem.templateMeta
+            ? { templateMeta: nextItem.templateMeta }
+            : undefined,
+        );
       } finally {
         isDispatchingRef.current = false;
         setIsDispatchingQueue(false);
@@ -605,6 +625,7 @@ export function SessionChatPage({
     isLoadingChat,
     pendingUserMessage,
     promptQueue,
+    queuePausedReason,
   ]);
 
   useEffect(() => {
@@ -1456,12 +1477,24 @@ export function SessionChatPage({
     [],
   );
 
-  const handleRemoveQueueItem = useCallback((index: number) => {
-    setPromptQueue((prev) => prev.filter((_, i) => i !== index));
+  const handleRemoveQueueItem = useCallback((id: string) => {
+    setPromptQueue((prev) => {
+      const removedHead = prev[0]?.id === id;
+      const next = removeQueuedPrompt(prev, id);
+      if (removedHead || next.length === 0) {
+        setQueuePausedReason(null);
+      }
+      return next;
+    });
   }, []);
 
   const handleClearQueue = useCallback(() => {
     setPromptQueue([]);
+    setQueuePausedReason(null);
+  }, []);
+
+  const handleResumeQueue = useCallback(() => {
+    setQueuePausedReason(null);
   }, []);
 
   const handleComposerSubmit = useCallback(
@@ -1484,10 +1517,17 @@ export function SessionChatPage({
         isDispatchingRef.current ||
         promptQueue.length > 0
       ) {
-        setPromptQueue((prev) => [...prev, trimmed]);
+        const queuedItem: QueuedPrompt = {
+          id: crypto.randomUUID(),
+          text: trimmed,
+          ...(templateMeta ? { templateMeta } : {}),
+        };
+        setPromptQueue((prev) => enqueuePrompt(prev, queuedItem));
         setDraft("");
         return;
       }
+
+      setQueuePausedReason(null);
 
       const controller = controllerRef.current;
 
@@ -1610,11 +1650,19 @@ export function SessionChatPage({
     isLoadingChat,
     setupStatus,
   });
-  const queueStatusLabel = controllerStatus.isWaitingForInput
-    ? "Paused — answer eve's question first"
-    : controllerStatus.isDisabled && controllerStatus.disabledReason
-      ? "Paused — resolve action above first"
-      : "Sends automatically in sequence (FIFO)";
+  const isQueuePaused = Boolean(
+    queuePausedReason ||
+      controllerStatus.isWaitingForInput ||
+      (controllerStatus.isDisabled && controllerStatus.disabledReason),
+  );
+  const queueStatusLabel = getPromptQueueStatusLabel({
+    isWaitingForInput: controllerStatus.isWaitingForInput,
+    isDisabled: controllerStatus.isDisabled,
+    disabledReason: controllerStatus.disabledReason,
+    isFinalizing: controllerStatus.isFinalizing,
+    isDispatching: isDispatchingQueue,
+    pausedReason: queuePausedReason,
+  });
 
   const canvasToggleButton = (
     <Button
@@ -1736,8 +1784,10 @@ export function SessionChatPage({
                 </div>
               ) : null}
               <PromptQueueBadge
+                isPaused={isQueuePaused}
                 onClearAll={handleClearQueue}
                 onRemove={handleRemoveQueueItem}
+                onResume={queuePausedReason ? handleResumeQueue : undefined}
                 queue={promptQueue}
                 statusLabel={queueStatusLabel}
               />

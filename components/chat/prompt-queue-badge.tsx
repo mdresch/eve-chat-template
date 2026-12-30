@@ -1,18 +1,25 @@
 "use client";
 
-import { ClockIcon, ListOrderedIcon, XIcon } from "lucide-react";
+import { ListOrderedIcon, PlayIcon, XIcon } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import type { QueuedPrompt } from "@/lib/chat/prompt-queue";
+import { cn } from "@/lib/utils";
 
 export function PromptQueueBadge({
-  queue,
-  onRemove,
+  isPaused = false,
   onClearAll,
+  onRemove,
+  onResume,
+  queue,
   statusLabel = "Sends automatically in sequence (FIFO)",
 }: {
-  readonly queue: readonly string[];
-  readonly onRemove: (index: number) => void;
+  readonly isPaused?: boolean;
   readonly onClearAll: () => void;
+  readonly onRemove: (id: string) => void;
+  readonly onResume?: () => void;
+  readonly queue: readonly QueuedPrompt[];
   readonly statusLabel?: string;
 }) {
   if (queue.length === 0) {
@@ -22,7 +29,7 @@ export function PromptQueueBadge({
   return (
     <div className="mb-2 w-full rounded-xl border border-border/70 bg-card/95 p-2.5 text-xs text-foreground shadow-xs backdrop-blur-xs transition-all animate-in fade-in slide-in-from-bottom-2 duration-150">
       {/* Header bar */}
-      <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-border/40">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-border/40 pb-1.5">
         <div className="flex items-center gap-1.5 font-medium text-foreground">
           <ListOrderedIcon className="size-3.5 text-muted-foreground" />
           <span>Prompt Queue</span>
@@ -31,10 +38,29 @@ export function PromptQueueBadge({
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
-          <span className="hidden text-[11px] text-muted-foreground sm:inline-block">
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className={cn(
+              "text-[11px]",
+              isPaused
+                ? "font-medium text-amber-600 dark:text-amber-400"
+                : "text-muted-foreground",
+            )}
+          >
             {statusLabel}
           </span>
+          {onResume ? (
+            <Button
+              className="h-5 gap-1 px-1.5 text-[11px]"
+              onClick={onResume}
+              size="xs"
+              type="button"
+              variant="outline"
+            >
+              <PlayIcon className="size-2.5" />
+              Resume
+            </Button>
+          ) : null}
           {queue.length > 1 ? (
             <Button
               className="h-5 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
@@ -50,18 +76,26 @@ export function PromptQueueBadge({
       </div>
 
       {/* FIFO Prompt List */}
-      <div className="mt-1.5 space-y-1 max-h-28 overflow-y-auto pr-0.5">
-        {queue.map((prompt, index) => (
+      <div className="mt-1.5 max-h-28 space-y-1 overflow-y-auto pr-0.5">
+        {queue.map((item, index) => (
           <div
             className="group flex items-center justify-between gap-2 rounded-md bg-muted/30 px-2 py-1 transition-colors hover:bg-muted/50"
-            key={`${index}:${prompt.slice(0, 20)}`}
+            key={item.id}
           >
             <div className="flex min-w-0 items-center gap-2">
-              <span className="font-mono text-[10px] text-muted-foreground shrink-0">
+              <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
                 {index === 0 ? "Next:" : `#${index + 1}`}
               </span>
-              <span className="truncate text-foreground/90 font-normal">
-                {prompt}
+              {item.templateMeta ? (
+                <Badge
+                  className="shrink-0 px-1 py-0 text-[9px] font-medium"
+                  variant="secondary"
+                >
+                  Template
+                </Badge>
+              ) : null}
+              <span className="truncate font-normal text-foreground/90">
+                {item.text}
               </span>
             </div>
 
@@ -69,8 +103,8 @@ export function PromptQueueBadge({
               <TooltipTrigger asChild>
                 <button
                   aria-label="Remove prompt from queue"
-                  className="size-4 shrink-0 rounded-sm text-muted-foreground opacity-60 hover:opacity-100 hover:text-destructive transition-opacity flex items-center justify-center cursor-pointer"
-                  onClick={() => onRemove(index)}
+                  className="flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground opacity-60 transition-opacity hover:text-destructive hover:opacity-100"
+                  onClick={() => onRemove(item.id)}
                   type="button"
                 >
                   <XIcon className="size-3" />

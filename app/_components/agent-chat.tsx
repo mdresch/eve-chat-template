@@ -237,6 +237,7 @@ export function AgentChatSession({
   const [clientError, setClientError] = useState<string | null>(null);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const [providerNotice, setProviderNotice] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [isFinalizingTurn, setIsFinalizingTurn] = useState(false);
   const [polledSandboxContainerName, setPolledSandboxContainerName] = useState<
     string | null
@@ -413,6 +414,7 @@ export function AgentChatSession({
 
   const handleFinish = useCallback(
     async (snapshot: UseEveAgentSnapshot) => {
+      setIsFinalizingTurn(true);
       if (eventFlushTimeoutRef.current !== undefined) {
         clearTimeout(eventFlushTimeoutRef.current);
         eventFlushTimeoutRef.current = undefined;
@@ -487,6 +489,7 @@ export function AgentChatSession({
   const handleAgentError = useCallback(
     (error: Error) => {
       setClientError(error.message);
+      setIsSubmitting(false);
       setIsFinalizingTurn(false);
       const targetChatId = activeChatIdRef.current;
       if (targetChatId) {
@@ -529,7 +532,10 @@ export function AgentChatSession({
     (item) => item.request.kind !== "sign-in",
   );
   const isBusy =
-    agent.status === "busy" || agent.status === "resuming" || isFinalizingTurn;
+    agent.status === "busy" ||
+    agent.status === "resuming" ||
+    isSubmitting ||
+    isFinalizingTurn;
   const isStreamingReply =
     agent.status === "busy" && !isWaitingForInput && !isWaitingForAuthorization;
   const hasOpenTurn = Boolean(currentTurn);
@@ -667,99 +673,105 @@ export function AgentChatSession({
         return;
       }
 
-      const limitResult = await checkSendLimitAction({ message: trimmed });
-      if (!limitResult.allowed) {
-        setClientError(limitResult.message);
-        return;
-      }
-
-      setClientError(null);
-      setDismissedError(null);
-      setProviderNotice(null);
-
-      let targetChatId = activeChatIdRef.current;
+      setIsSubmitting(true);
       try {
-        if (!targetChatId) {
-          const created = await createChatAction({
-            pendingUserMessage: trimmed,
-          });
-          targetChatId = created.id;
-          activeChatIdRef.current = created.id;
-          currentTitleRef.current = created.title;
-          setActiveChatId(created.id);
-          setCurrentTitle(created.title);
-          setShellActiveChatId(created.id);
-          window.history.replaceState(null, "", `/chat/${created.id}`);
-          touchChat({
-            id: created.id,
-            status: "generating",
-            title: created.title,
-            updatedAt: created.updatedAt,
-          });
-        } else {
-          const updated = await markChatPendingMessageAction({
-            chatId: targetChatId,
-            message: trimmed,
-          });
-          currentTitleRef.current = updated.title;
-          setCurrentTitle(updated.title);
-          touchChat({
-            id: targetChatId,
-            status: "generating",
-            title: updated.title,
-            updatedAt: updated.updatedAt,
-          });
+        const limitResult = await checkSendLimitAction({ message: trimmed });
+        if (!limitResult.allowed) {
+          setClientError(limitResult.message);
+          return;
         }
-      } catch (error) {
-        setClientError(
-          error instanceof Error ? error.message : "Failed to start chat.",
-        );
-        return;
-      }
 
-      if (options?.templateMeta) {
-        setActiveTemplateMeta(options.templateMeta);
-      }
+        setClientError(null);
+        setDismissedError(null);
+        setProviderNotice(null);
 
-      const contextParts: string[] = [
-        `Active workspace chatId: ${targetChatId}.`,
-        createConnectionClientContext(enabledConnections),
-      ];
-      if (canvasContext) {
-        contextParts.push(buildCanvasClientContext(canvasContext));
-      }
-      if (options?.templateMeta) {
-        contextParts.push(buildTemplateClientContext(options.templateMeta));
-      }
+        let targetChatId = activeChatIdRef.current;
+        try {
+          if (!targetChatId) {
+            const created = await createChatAction({
+              pendingUserMessage: trimmed,
+            });
+            targetChatId = created.id;
+            activeChatIdRef.current = created.id;
+            currentTitleRef.current = created.title;
+            setActiveChatId(created.id);
+            setCurrentTitle(created.title);
+            setShellActiveChatId(created.id);
+            window.history.replaceState(null, "", `/chat/${created.id}`);
+            touchChat({
+              id: created.id,
+              status: "generating",
+              title: created.title,
+              updatedAt: created.updatedAt,
+            });
+          } else {
+            const updated = await markChatPendingMessageAction({
+              chatId: targetChatId,
+              message: trimmed,
+            });
+            currentTitleRef.current = updated.title;
+            setCurrentTitle(updated.title);
+            touchChat({
+              id: targetChatId,
+              status: "generating",
+              title: updated.title,
+              updatedAt: updated.updatedAt,
+            });
+          }
+        } catch (error) {
+          setClientError(
+            error instanceof Error ? error.message : "Failed to start chat.",
+          );
+          return;
+        }
 
-      draftHandlers.clearDraft();
-      setIsFinalizingTurn(true);
-      lastLiveStreamProgressAtRef.current = Date.now();
+        if (options?.templateMeta) {
+          setActiveTemplateMeta(options.templateMeta);
+        }
 
-      try {
-        const delivery = await agent.send(trimmed, {
-          clientContext: contextParts,
-          metadata: { chatId: targetChatId },
-        });
-        if (delivery?.sessionId) {
-          handleSessionChange({
-            sessionId: delivery.sessionId,
-            streamIndex: latestSessionRef.current?.streamIndex ?? 0,
-            ...(latestSessionRef.current?.inbox
-              ? { inbox: latestSessionRef.current.inbox }
-              : {}),
+        const contextParts: string[] = [
+          `Active workspace chatId: ${targetChatId}.`,
+          createConnectionClientContext(enabledConnections),
+        ];
+        if (canvasContext) {
+          contextParts.push(buildCanvasClientContext(canvasContext));
+        }
+        if (options?.templateMeta) {
+          contextParts.push(buildTemplateClientContext(options.templateMeta));
+        }
+
+        draftHandlers.clearDraft();
+        lastLiveStreamProgressAtRef.current = Date.now();
+
+        try {
+          const delivery = await agent.send(trimmed, {
+            clientContext: contextParts,
+            metadata: { chatId: targetChatId },
           });
+          if (delivery?.sessionId) {
+            handleSessionChange({
+              sessionId: delivery.sessionId,
+              streamIndex: latestSessionRef.current?.streamIndex ?? 0,
+              ...(latestSessionRef.current?.inbox
+                ? { inbox: latestSessionRef.current.inbox }
+                : {}),
+            });
+          }
+          // Clear pendingUserMessage immediately once accepted so paused turns
+          // or follow-ups cannot stall the Prompt Queue; agent.messages already
+          // displays the optimistic user message.
+          onPendingUserMessageSettled?.(trimmed);
+        } catch (error) {
+          draftHandlers.restoreDraft(trimmed);
+          setClientError(
+            error instanceof Error ? error.message : "Failed to send message.",
+          );
+          if (targetChatId) {
+            void clearChatPendingMessageAction(targetChatId).catch(() => {});
+          }
         }
-        setIsFinalizingTurn(false);
-      } catch (error) {
-        setIsFinalizingTurn(false);
-        draftHandlers.restoreDraft(trimmed);
-        setClientError(
-          error instanceof Error ? error.message : "Failed to send message.",
-        );
-        if (targetChatId) {
-          void clearChatPendingMessageAction(targetChatId).catch(() => {});
-        }
+      } finally {
+        setIsSubmitting(false);
       }
     },
     [
@@ -768,6 +780,7 @@ export function AgentChatSession({
       enabledConnections,
       handleSessionChange,
       isSetupReady,
+      onPendingUserMessageSettled,
       requestSignIn,
       setShellActiveChatId,
       setupStatus,
@@ -779,17 +792,17 @@ export function AgentChatSession({
   const handleRespond = useCallback(
     async (answers: readonly Answer[]) => {
       setClientError(null);
-      setIsFinalizingTurn(true);
+      setIsSubmitting(true);
       lastLiveStreamProgressAtRef.current = Date.now();
 
       try {
         await agent.respond(answers);
-        setIsFinalizingTurn(false);
       } catch (error) {
-        setIsFinalizingTurn(false);
         setClientError(
           error instanceof Error ? error.message : "Failed to submit response.",
         );
+      } finally {
+        setIsSubmitting(false);
       }
     },
     [agent],
@@ -800,6 +813,7 @@ export function AgentChatSession({
       void agent.cancel().catch(() => {});
     }
 
+    setIsSubmitting(false);
     setIsFinalizingTurn(false);
     onPendingUserMessageSettled?.();
 
@@ -831,6 +845,7 @@ export function AgentChatSession({
     setClientError(null);
     setDismissedError(null);
     setProviderNotice(null);
+    setIsSubmitting(false);
     setIsFinalizingTurn(false);
     setActiveTemplateMeta(null);
     setPolledSandboxContainerName(null);
