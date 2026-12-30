@@ -1,12 +1,17 @@
-import type { EveDynamicToolPart, EveMessage, EveMessagePart } from "eve/react";
+import type { EveMessage, EveMessagePart, EveToolPart } from "eve/react";
 
-const SANDBOX_TOOL_NAMES = new Set(["bash", "mxc_exec", "mxc_pool", "mxc_screenshot", "mxc_network"]);
+const SANDBOX_TOOL_NAMES = new Set([
+  "bash",
+  "mxc_exec",
+  "mxc_pool",
+  "mxc_screenshot",
+  "mxc_network",
+]);
 
-// agent/tools/bash.ts and agent/tools/mxc_*.ts return the sandbox container/VM
-// name on every call. Scanning backwards for the most recent one is enough to
-// know which Docker container or Hyper-V sandbox the current chat's workspace
-// lives in — no extra persistence needed, since it rides along on the event
-// log the app already stores per chat.
+// agent/tools/bash.ts and agent/tools/mxc_*.ts record the sandbox container/VM
+// name server-side (and mxc_* tools also return it on their output). Scanning
+// backwards for the most recent one surfaces which Docker container or Hyper-V
+// sandbox the current chat's workspace lives in.
 export function findLatestSandboxContainerName(
   messages: readonly EveMessage[],
 ): string | null {
@@ -30,7 +35,7 @@ export function findSandboxContainerNameFromEvents(
 ): string | null {
   for (let i = events.length - 1; i >= 0; i--) {
     const event = events[i];
-    if (event?.type === "action.result") {
+    if (event?.type === "call.settled") {
       const data = event.data as
         | {
             output?: {
@@ -54,7 +59,7 @@ export function findSandboxContainerNameFromEvents(
 }
 
 function readContainerName(part: EveMessagePart | undefined) {
-  if (!part || part.type !== "dynamic-tool" || part.state !== "output-available") {
+  if (!part || part.type !== "tool" || part.state !== "completed") {
     return null;
   }
 
@@ -75,8 +80,6 @@ function readContainerName(part: EveMessagePart | undefined) {
   return typeof containerName === "string" && containerName.length > 0 ? containerName : null;
 }
 
-function isSandboxTool(part: EveDynamicToolPart) {
-  const name = part.toolMetadata?.eve?.name ?? part.toolName;
-
-  return SANDBOX_TOOL_NAMES.has(name);
+function isSandboxTool(part: EveToolPart) {
+  return SANDBOX_TOOL_NAMES.has(part.name);
 }

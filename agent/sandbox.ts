@@ -1,30 +1,42 @@
-import { defaultBackend, defineSandbox } from "eve/sandbox";
+import { DefaultSandbox, defineSandbox } from "eve/sandbox";
 import { recordChatSandboxContainer } from "@/lib/db/queries";
 
-// defaultBackend() picks Vercel Sandbox when deployed on Vercel
+// DefaultSandbox picks Vercel Sandbox when deployed on Vercel
 // (`process.env.VERCEL` is set — Docker can't run in Vercel's build or
-// runtime environments) and Docker otherwise, so local dev and this app's
-// own Vercel deployment both get a working sandbox.
-export default defineSandbox({
-  backend: defaultBackend(),
+// runtime environments), Docker when reachable, and just-bash in development.
+export const environment = DefaultSandbox.environment();
+
+function readSandboxContainerId(sandbox: unknown): string | undefined {
+  if (!sandbox || typeof sandbox !== "object") {
+    return undefined;
+  }
+  const record = sandbox as Record<string, unknown>;
+  for (const key of ["id", "containerName", "containerId"]) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim().length > 0) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
+export default defineSandbox(async ({ session }) => {
+  const sandbox = await environment.open();
+
   // Record the container name as soon as the sandbox opens, not only when
   // the model happens to call bash (agent/tools/bash.ts does the same
   // recording there, redundantly, for sessions that reuse an existing
-  // sandbox without going through onSession again). Only meaningful on the
-  // Docker path: Vercel Sandbox has no attachable local container, so
-  // there's nothing useful to record there.
-  async onSession({ use, ctx }) {
-    const sandbox = await use();
-
-    if (process.env.VERCEL) {
-      return;
-    }
-
+  // sandbox without going through the selector again). Only meaningful on the
+  // Docker path: Vercel Sandbox has no attachable local container.
+  const containerName = readSandboxContainerId(sandbox);
+  if (!process.env.VERCEL && containerName) {
     void recordChatSandboxContainer({
-      containerName: sandbox.id,
-      sessionId: ctx.session.id,
+      containerName,
+      sessionId: session.id,
     }).catch((error) => {
       console.warn("Failed to record sandbox container name", error);
     });
-  },
+  }
+
+  return sandbox;
 });

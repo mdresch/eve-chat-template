@@ -1,6 +1,7 @@
 "use client";
 
-import type { EveDynamicToolPart, EveMessage, EveMessagePart } from "eve/react";
+import { DENY_OPTION_ID, signInEnding, type Answer, type Interaction } from "eve/events";
+import type { EveMessage, EveMessagePart, EveToolPart } from "eve/react";
 import {
   ChevronDownIcon,
   ChevronRightIcon,
@@ -14,6 +15,8 @@ import {
   KanbanIcon,
   Loader2Icon,
   PanelRightOpenIcon,
+  PaperclipIcon,
+  PlugIcon,
   PresentationIcon,
   RotateCcwIcon,
   TableIcon,
@@ -42,6 +45,7 @@ import {
 } from "@/lib/chat/input-forms";
 import {
   buildVsCodeSandboxHref,
+  isSafeExternalUrl,
   type TurnDetailsSummary,
 } from "@/lib/chat/safe-links";
 import { cn } from "@/lib/utils";
@@ -52,19 +56,13 @@ const TOOL_OUTPUT_COLLAPSE_LINE_THRESHOLD = 30;
 const TOOL_OUTPUT_PREVIEW_LINES = 12;
 const streamingTextCache = new Map<string, string>();
 
-export type AgentInputResponse = {
-  readonly optionId?: string;
-  readonly requestId: string;
-  readonly text?: string;
-};
-
 export function AgentMessage({
   canRespond,
   canRunAgain = false,
   followUpSuggestions,
   isStreaming,
   message,
-  onInputResponses,
+  onRespond,
   onOpenArtifact,
   onOpenScreenshotInBrowser,
   onOpenScreenshotInMedia,
@@ -80,7 +78,7 @@ export function AgentMessage({
   readonly followUpSuggestions?: readonly string[];
   readonly isStreaming: boolean;
   readonly message: EveMessage;
-  readonly onInputResponses: (responses: readonly AgentInputResponse[]) => void | Promise<void>;
+  readonly onRespond: (answers: readonly Answer[]) => void | Promise<void>;
   readonly onOpenArtifact?: (artifactId: string) => void;
   readonly onOpenScreenshotInBrowser?: (input: {
     readonly sandboxId: string;
@@ -126,7 +124,7 @@ export function AgentMessage({
               isUser={isUser}
               lastTextIndex={lastTextIndex}
               messageId={message.id}
-              onInputResponses={onInputResponses}
+              onRespond={onRespond}
               parts={message.parts}
               showCaret={false}
             />
@@ -139,7 +137,7 @@ export function AgentMessage({
             isUser={isUser}
             lastTextIndex={lastTextIndex}
             messageId={message.id}
-            onInputResponses={onInputResponses}
+            onRespond={onRespond}
             onOpenArtifact={onOpenArtifact}
             onOpenScreenshotInBrowser={onOpenScreenshotInBrowser}
             onOpenScreenshotInMedia={onOpenScreenshotInMedia}
@@ -375,7 +373,7 @@ function AgentMessageParts({
   isUser,
   lastTextIndex,
   messageId,
-  onInputResponses,
+  onRespond,
   onOpenArtifact,
   onOpenScreenshotInBrowser,
   onOpenScreenshotInMedia,
@@ -386,7 +384,7 @@ function AgentMessageParts({
   readonly isUser: boolean;
   readonly lastTextIndex: number;
   readonly messageId: string;
-  readonly onInputResponses: (responses: readonly AgentInputResponse[]) => void | Promise<void>;
+  readonly onRespond: (answers: readonly Answer[]) => void | Promise<void>;
   readonly onOpenArtifact?: (artifactId: string) => void;
   readonly onOpenScreenshotInBrowser?: (input: {
     readonly sandboxId: string;
@@ -400,7 +398,7 @@ function AgentMessageParts({
   readonly showCaret: boolean;
 }) {
   const elements: ReactNode[] = [];
-  let pendingTools: EveDynamicToolPart[] = [];
+  let pendingTools: EveToolPart[] = [];
 
   const flushTools = (isSettled: boolean) => {
     if (pendingTools.length === 0) {
@@ -413,24 +411,24 @@ function AgentMessageParts({
       <ToolGroup
         canRespond={canRespond}
         isSettled={isSettled}
-        key={`tools:${partsForGroup.map((part) => part.toolCallId).join(":")}`}
-        onInputResponses={onInputResponses}
+        key={`tools:${partsForGroup.map((part) => part.callId).join(":")}`}
+        onRespond={onRespond}
         parts={partsForGroup}
       />,
     );
 
     for (const part of partsForGroup) {
       if (
-        (part.toolName === "canvas_create_artifact" ||
-          part.toolName === "canvas_update_artifact") &&
-        part.state === "output-available"
+        (part.name === "canvas_create_artifact" ||
+          part.name === "canvas_update_artifact") &&
+        part.state === "completed"
       ) {
         const card = extractCanvasArtifactCard(part.output);
         if (card) {
           elements.push(
             <CanvasArtifactCard
               card={card}
-              key={`artifact-card:${part.toolCallId}`}
+              key={`artifact-card:${part.callId}`}
               onOpen={onOpenArtifact}
             />,
           );
@@ -438,8 +436,8 @@ function AgentMessageParts({
       }
 
       if (
-        part.toolName === "mxc_screenshot" &&
-        part.state === "output-available" &&
+        part.name === "mxc_screenshot" &&
+        part.state === "completed" &&
         (onOpenScreenshotInBrowser || onOpenScreenshotInMedia) &&
         part.output &&
         typeof part.output === "object"
@@ -453,7 +451,7 @@ function AgentMessageParts({
           const sandboxId = out.sandboxId;
           const dataUrl = out.dataUrl;
           elements.push(
-            <div className="my-2 flex flex-wrap items-center gap-1.5" key={`mxc-shot:${part.toolCallId}`}>
+            <div className="my-2 flex flex-wrap items-center gap-1.5" key={`mxc-shot:${part.callId}`}>
               {onOpenScreenshotInBrowser ? (
                 <button
                   className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border bg-card px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted/60"
@@ -484,8 +482,10 @@ function AgentMessageParts({
   };
 
   parts.forEach((part, index) => {
-    if (part.type === "dynamic-tool") {
-      pendingTools.push(part);
+    if (part.type === "tool") {
+      if (!part.hidden && part.kind !== "control") {
+        pendingTools.push(part);
+      }
       return;
     }
 
@@ -497,7 +497,7 @@ function AgentMessageParts({
         canRespond={canRespond}
         isUser={isUser}
         key={key}
-        onInputResponses={onInputResponses}
+        onRespond={onRespond}
         part={part}
         showCaret={showCaret && index === lastTextIndex}
         streamKey={`${messageId}:${key}`}
@@ -513,21 +513,19 @@ function AgentMessageParts({
 function AgentMessagePart({
   canRespond,
   isUser,
-  onInputResponses,
+  onRespond,
   part,
   showCaret,
   streamKey,
 }: {
   readonly canRespond: boolean;
   readonly isUser: boolean;
-  readonly onInputResponses: (responses: readonly AgentInputResponse[]) => void | Promise<void>;
+  readonly onRespond: (answers: readonly Answer[]) => void | Promise<void>;
   readonly part: EveMessagePart;
   readonly showCaret: boolean;
   readonly streamKey: string;
 }) {
   switch (part.type) {
-    case "step-start":
-      return null;
     case "text":
       return isUser ? (
         <UserTextPart text={part.text} />
@@ -536,7 +534,40 @@ function AgentMessagePart({
       );
     case "reasoning":
       return <ReasoningPart isStreaming={part.state === "streaming"} text={part.text} />;
-    case "dynamic-tool":
+    case "interaction":
+      return (
+        <div className="my-2 px-3">
+          <InteractionCard
+            canRespond={canRespond}
+            interaction={part}
+            onRespond={onRespond}
+          />
+        </div>
+      );
+    case "file": {
+      const label = part.filename || part.mediaType || "Attachment";
+      if (part.url && isSafeExternalUrl(part.url)) {
+        return (
+          <a
+            className="my-1 inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2 py-1 text-xs text-foreground transition-colors hover:bg-muted"
+            href={part.url}
+            rel="noreferrer"
+            target="_blank"
+          >
+            <PaperclipIcon className="size-3 text-muted-foreground" />
+            <span className="truncate">{label}</span>
+          </a>
+        );
+      }
+      return (
+        <span className="my-1 inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2 py-1 text-xs text-muted-foreground">
+          <PaperclipIcon className="size-3" />
+          <span className="truncate">{label}</span>
+        </span>
+      );
+    }
+    case "tool":
+    case "data":
       return null;
   }
 }
@@ -784,13 +815,13 @@ function CanvasArtifactCard({
 function ToolGroup({
   canRespond,
   isSettled,
-  onInputResponses,
+  onRespond,
   parts,
 }: {
   readonly canRespond: boolean;
   readonly isSettled: boolean;
-  readonly onInputResponses: (responses: readonly AgentInputResponse[]) => void | Promise<void>;
-  readonly parts: readonly EveDynamicToolPart[];
+  readonly onRespond: (answers: readonly Answer[]) => void | Promise<void>;
+  readonly parts: readonly EveToolPart[];
 }) {
   const shouldOpen = parts.some(needsInputResponse);
   const [open, setOpen] = useState(shouldOpen);
@@ -835,7 +866,7 @@ function ToolGroup({
           {parts.length === 1 ? (
             <ToolDetails
               canRespond={canRespond}
-              onInputResponses={onInputResponses}
+              onRespond={onRespond}
               part={parts[0]!}
             />
           ) : (
@@ -843,8 +874,8 @@ function ToolGroup({
               <ToolCallItem
                 canRespond={canRespond}
                 isSettled={isSettled}
-                key={part.toolCallId}
-                onInputResponses={onInputResponses}
+                key={part.callId}
+                onRespond={onRespond}
                 part={part}
               />
             ))
@@ -858,13 +889,13 @@ function ToolGroup({
 function ToolCallItem({
   canRespond,
   isSettled,
-  onInputResponses,
+  onRespond,
   part,
 }: {
   readonly canRespond: boolean;
   readonly isSettled: boolean;
-  readonly onInputResponses: (responses: readonly AgentInputResponse[]) => void | Promise<void>;
-  readonly part: EveDynamicToolPart;
+  readonly onRespond: (answers: readonly Answer[]) => void | Promise<void>;
+  readonly part: EveToolPart;
 }) {
   const shouldOpen = needsInputResponse(part);
   const [open, setOpen] = useState(shouldOpen);
@@ -906,7 +937,7 @@ function ToolCallItem({
       <CollapsibleContent className="mt-1 ml-5">
         <ToolDetails
           canRespond={canRespond}
-          onInputResponses={onInputResponses}
+          onRespond={onRespond}
           part={part}
         />
       </CollapsibleContent>
@@ -916,28 +947,35 @@ function ToolCallItem({
 
 function ToolDetails({
   canRespond,
-  onInputResponses,
+  onRespond,
   part,
 }: {
   readonly canRespond: boolean;
-  readonly onInputResponses: (responses: readonly AgentInputResponse[]) => void | Promise<void>;
-  readonly part: EveDynamicToolPart;
+  readonly onRespond: (answers: readonly Answer[]) => void | Promise<void>;
+  readonly part: EveToolPart;
 }) {
-  const hasOutput = part.state === "output-available" || part.state === "output-error";
+  const hasOutput = part.state === "completed" || part.state === "failed";
+  const inputValue = part.state === "streaming" ? part.inputText : part.input;
 
   return (
     <div className="space-y-1.5">
-      <InputRequestActions
-        canRespond={canRespond}
-        onInputResponses={onInputResponses}
-        part={part}
-      />
-      <ToolPayload label="input" value={part.input} />
+      {part.interaction ? (
+        <InteractionCard
+          canRespond={canRespond}
+          interaction={part.interaction}
+          onRespond={onRespond}
+        />
+      ) : null}
+      <ToolPayload label="input" value={inputValue} />
       {hasOutput ? (
         <ToolPayload
-          label={part.state === "output-error" ? "error" : "result"}
-          tone={part.state === "output-error" ? "destructive" : "default"}
-          value={part.state === "output-error" ? part.errorText : part.output}
+          label={part.state === "failed" ? "error" : "result"}
+          tone={part.state === "failed" ? "destructive" : "default"}
+          value={
+            part.state === "failed"
+              ? (part.error?.message ?? "Tool execution failed")
+              : part.output
+          }
         />
       ) : null}
     </div>
@@ -978,7 +1016,7 @@ function ToolStatusIcon({ status }: { readonly status: ToolStatus }) {
   );
 }
 
-function ToolNameLabel({ part }: { readonly part: EveDynamicToolPart }) {
+function ToolNameLabel({ part }: { readonly part: EveToolPart }) {
   return (
     <span className="shrink-0 rounded bg-muted/60 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
       {formatToolName(resolveToolName(part))}
@@ -1036,39 +1074,56 @@ function ToolPayload({
   );
 }
 
-function InputRequestActions({
+export function InteractionCard({
   canRespond,
-  onInputResponses,
-  part,
+  interaction,
+  onRespond,
 }: {
   readonly canRespond: boolean;
-  readonly onInputResponses: (responses: readonly AgentInputResponse[]) => void | Promise<void>;
-  readonly part: EveDynamicToolPart;
+  readonly interaction: Interaction;
+  readonly onRespond: (answers: readonly Answer[]) => void | Promise<void>;
 }) {
   const [freeformText, setFreeformText] = useState("");
-  const inputRequest = part.toolMetadata?.eve?.inputRequest;
+  const [skipping, setSkipping] = useState(false);
+  const request = interaction.request;
   const parsedForm = useMemo(
-    () => (inputRequest ? parseInputFormSpec(inputRequest.prompt) : null),
-    [inputRequest],
+    () => (request.kind === "sign-in" ? null : parseInputFormSpec(request.prompt)),
+    [request.kind, request.prompt],
   );
   const [formValues, setFormValues] = useState<InputFormValues>(() =>
     parsedForm ? getInitialInputFormValues(parsedForm.spec.fields) : {},
   );
   const [formTouched, setFormTouched] = useState(false);
 
-  if (!inputRequest) {
+  if (request.signIn?.waitsOn) {
     return null;
   }
 
-  const inputResponse = part.toolMetadata?.eve?.inputResponse;
-  const selectedOption = inputRequest.options?.find(
-    (option) => option.id === inputResponse?.optionId,
-  );
+  const signIn = request.signIn;
+  const isSignIn = request.kind === "sign-in" || Boolean(signIn);
+  const displayName = signIn?.displayName ?? signIn?.name ?? request.title ?? "the requested service";
 
-  if (inputResponse) {
-    const formSummary = parsedForm
-      ? parseInputFormResponseSummary(parsedForm.spec.fields, inputResponse.text)
-      : null;
+  if (interaction.status === "settled") {
+    if (isSignIn) {
+      const ending = signInEnding(interaction.outcome ?? "accepted");
+      return (
+        <div className="flex items-center gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs text-muted-foreground">
+          <PlugIcon className="size-3.5 shrink-0" />
+          <span>
+            Connection <span className="font-medium text-foreground">{displayName}</span>: {ending}
+          </span>
+        </div>
+      );
+    }
+
+    const answer = interaction.answer;
+    const selectedOption = request.options?.find(
+      (option) => option.id === answer?.optionId,
+    );
+    const formSummary =
+      parsedForm && answer?.text
+        ? parseInputFormResponseSummary(parsedForm.spec.fields, answer.text)
+        : null;
 
     if (formSummary) {
       return (
@@ -1090,8 +1145,71 @@ function InputRequestActions({
       <div className="rounded-md border border-border bg-background px-3 py-2 text-sm">
         <span className="text-muted-foreground">Responded: </span>
         <span className="font-medium">
-          {selectedOption?.label ?? inputResponse.text ?? inputResponse.optionId}
+          {selectedOption?.label ??
+            answer?.text ??
+            answer?.optionId ??
+            interaction.outcome ??
+            "Done"}
         </span>
+      </div>
+    );
+  }
+
+  if (isSignIn) {
+    const connectUrl = signIn?.url ?? request.link?.url;
+    const safeUrl = connectUrl && isSafeExternalUrl(connectUrl) ? connectUrl : undefined;
+    const description =
+      signIn?.instructions ??
+      request.prompt ??
+      `Connect ${displayName} to let eve continue.`;
+
+    return (
+      <div className="w-full max-w-md rounded-lg border border-border/70 bg-muted/20 p-3 text-sm shadow-sm">
+        <div className="flex gap-3">
+          <span className="flex size-8 shrink-0 items-center justify-center rounded-md border border-border bg-background text-muted-foreground">
+            <PlugIcon className="size-4" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="font-medium text-foreground">Connect {displayName}</p>
+            <p className="mt-1 text-muted-foreground">{description}</p>
+            {signIn?.userCode ? (
+              <p className="mt-2 inline-flex rounded bg-muted px-2 py-0.5 font-mono text-xs text-foreground">
+                {signIn.userCode}
+              </p>
+            ) : null}
+            <div className="mt-2.5 flex flex-wrap items-center gap-2">
+              {safeUrl ? (
+                <Button asChild size="xs" type="button">
+                  <a href={safeUrl} rel="noreferrer" target="_blank">
+                    Connect
+                    <ExternalLinkIcon className="size-3" />
+                  </a>
+                </Button>
+              ) : null}
+              <Button
+                disabled={!canRespond || skipping}
+                onClick={async () => {
+                  setSkipping(true);
+                  try {
+                    await onRespond([
+                      {
+                        interactionId: interaction.interactionId,
+                        optionId: DENY_OPTION_ID,
+                      },
+                    ]);
+                  } finally {
+                    setSkipping(false);
+                  }
+                }}
+                size="xs"
+                type="button"
+                variant="outline"
+              >
+                {skipping ? "Skipping..." : "Skip"}
+              </Button>
+            </div>
+          </div>
+        </div>
       </div>
     );
   }
@@ -1104,7 +1222,7 @@ function InputRequestActions({
         return;
       }
       const text = serializeInputFormResponse(parsedForm.spec.fields, formValues);
-      void onInputResponses([{ requestId: inputRequest.requestId, text }]);
+      void onRespond([{ interactionId: interaction.interactionId, text }]);
     };
 
     return (
@@ -1201,24 +1319,38 @@ function InputRequestActions({
     if (!text) {
       return;
     }
-    void onInputResponses([{ requestId: inputRequest.requestId, text }]);
+    void onRespond([{ interactionId: interaction.interactionId, text }]);
     setFreeformText("");
   };
 
+  const safeLink =
+    request.link?.url && isSafeExternalUrl(request.link.url) ? request.link : undefined;
+
   return (
     <div className="space-y-3 rounded-md border border-amber-500/30 bg-amber-500/5 p-3">
-      <p className="text-sm text-muted-foreground">{inputRequest.prompt}</p>
-      {inputRequest.options?.length ? (
+      {request.title ? (
+        <p className="text-sm font-medium text-foreground">{request.title}</p>
+      ) : null}
+      <p className="text-sm text-muted-foreground">{request.prompt}</p>
+      {safeLink ? (
+        <Button asChild size="xs" type="button" variant="outline">
+          <a href={safeLink.url} rel="noreferrer" target="_blank">
+            {safeLink.label ?? "Open link"}
+            <ExternalLinkIcon className="size-3" />
+          </a>
+        </Button>
+      ) : null}
+      {request.options?.length ? (
         <div className="flex flex-wrap gap-2">
-          {inputRequest.options.map((option) => (
+          {request.options.map((option) => (
             <Button
               disabled={!canRespond}
               key={option.id}
               onClick={() => {
-                void onInputResponses([
+                void onRespond([
                   {
+                    interactionId: interaction.interactionId,
                     optionId: option.id,
-                    requestId: inputRequest.requestId,
                   },
                 ]);
               }}
@@ -1231,7 +1363,7 @@ function InputRequestActions({
           ))}
         </div>
       ) : null}
-      {inputRequest.allowFreeform || inputRequest.display === "text" ? (
+      {request.allowFreeform || request.display === "text" ? (
         <div className="flex gap-2">
           <Input
             disabled={!canRespond}
@@ -1260,45 +1392,52 @@ function InputRequestActions({
 
 type ToolStatus = "completed" | "denied" | "error" | "running" | "waiting-for-input";
 
-export function needsInputResponse(part: EveDynamicToolPart) {
-  return Boolean(part.toolMetadata?.eve?.inputRequest && !part.toolMetadata.eve.inputResponse);
+export function needsInputResponse(part: EveToolPart) {
+  return Boolean(part.interaction && part.interaction.status === "open");
 }
 
-function hasToolDetails(part: EveDynamicToolPart) {
+function hasToolDetails(part: EveToolPart) {
   if (isConnectionSearchTool(part)) {
     return false;
   }
 
-  const hasInput = part.input !== undefined && formatPayload(part.input).trim().length > 0;
+  const hasInput =
+    part.state === "streaming"
+      ? part.inputText.trim().length > 0
+      : part.input !== undefined && formatPayload(part.input).trim().length > 0;
   const hasOutput =
-    part.state === "output-available" && formatPayload(part.output).trim().length > 0;
-  const hasError = part.state === "output-error" && part.errorText.trim().length > 0;
+    part.state === "completed" && formatPayload(part.output).trim().length > 0;
+  const hasError =
+    part.state === "failed" && Boolean(part.error?.message?.trim());
 
-  return hasInput || hasOutput || hasError || Boolean(part.toolMetadata?.eve?.inputRequest);
+  return hasInput || hasOutput || hasError || Boolean(part.interaction);
 }
 
-function isConnectionSearchTool(part: EveDynamicToolPart) {
+function isConnectionSearchTool(part: EveToolPart) {
   const normalized = normalizeToolName(resolveToolName(part));
 
   return normalized.includes("connection") && normalized.includes("search");
 }
 
-function getToolStatus(part: EveDynamicToolPart): ToolStatus {
+function getToolStatus(part: EveToolPart): ToolStatus {
   if (needsInputResponse(part)) {
     return "waiting-for-input";
   }
 
   switch (part.state) {
-    case "input-streaming":
-    case "input-available":
-    case "approval-requested":
-    case "approval-responded":
+    case "streaming":
+    case "requested":
+    case "running":
       return "running";
-    case "output-available":
+    case "approval":
+    case "blocked":
+      return "waiting-for-input";
+    case "completed":
       return "completed";
-    case "output-denied":
+    case "rejected":
       return "denied";
-    case "output-error":
+    case "failed":
+    case "cancelled":
       return "error";
   }
 }
@@ -1310,7 +1449,7 @@ function getSettledToolStatus(status: ToolStatus, isSettled: boolean): ToolStatu
   return isSettled && status === "running" ? "completed" : status;
 }
 
-function getToolGroupStatus(parts: readonly EveDynamicToolPart[]): ToolStatus {
+function getToolGroupStatus(parts: readonly EveToolPart[]): ToolStatus {
   const statuses = parts.map(getToolStatus);
 
   if (statuses.includes("waiting-for-input")) {
@@ -1347,7 +1486,7 @@ function toolStatusLabel(status: ToolStatus) {
   }
 }
 
-function summarizeToolGroup(parts: readonly EveDynamicToolPart[], status: ToolStatus) {
+function summarizeToolGroup(parts: readonly EveToolPart[], status: ToolStatus) {
   if (parts.length === 1) {
     return describeToolAction(parts[0]!, status);
   }
@@ -1396,10 +1535,10 @@ function toolCategory(name: string) {
   return "ran";
 }
 
-function describeToolAction(part: EveDynamicToolPart, status = getToolStatus(part)) {
+function describeToolAction(part: EveToolPart, status = getToolStatus(part)) {
   const name = resolveToolName(part);
   const normalized = normalizeToolName(name);
-  const input = asRecord(part.input);
+  const input = part.state === "streaming" ? null : asRecord(part.input);
   const query = readString(input, ["query", "q", "search", "pattern", "prompt", "text"]);
   const path = readString(input, ["path", "filePath", "filename"]);
   const command = readString(input, ["command", "cmd"]);
@@ -1452,9 +1591,8 @@ function describeToolAction(part: EveDynamicToolPart, status = getToolStatus(par
   return `Used ${formatToolName(name)}`;
 }
 
-function resolveToolName(part: EveDynamicToolPart) {
-  const metadataName = part.toolMetadata?.eve?.name;
-  return metadataName && metadataName !== "unknown" ? metadataName : part.toolName;
+function resolveToolName(part: EveToolPart) {
+  return part.label || part.name;
 }
 
 function formatToolName(name: string) {
@@ -1573,8 +1711,13 @@ function truncateText(text: string, maxLength: number) {
 
 function partKey(part: EveMessagePart, index: number): string {
   switch (part.type) {
-    case "dynamic-tool":
-      return part.toolCallId;
+    case "tool":
+      return part.callId;
+    case "interaction":
+      return `interaction:${part.interactionId}`;
+    case "text":
+    case "reasoning":
+      return part.id || `${part.type}:${index}`;
     default:
       return `${part.type}:${index}`;
   }

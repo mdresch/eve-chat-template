@@ -4,8 +4,11 @@ import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createMistral } from "@ai-sdk/mistral";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import Sentry from "@sentry/nextjs";
-import type { LanguageModel } from "ai";
-import { defineDynamic } from "eve";
+import {
+  defineDynamic,
+  type DynamicModelContext,
+  type EveLanguageModel,
+} from "eve";
 import { decryptSecret } from "@/lib/crypto/secret-box";
 import {
   getDefaultDevUserPreference,
@@ -15,7 +18,17 @@ import {
 import type { UserProviderCredential } from "@/lib/db/schema";
 import { recordModelFallbackNotice } from "@/lib/model-fallback-notice";
 
-export function buildModelFromCredential(credential: UserProviderCredential) {
+export type ProviderCredentialInput = Pick<
+  UserProviderCredential,
+  | "provider"
+  | "encryptedApiKey"
+  | "model"
+  | "baseUrl"
+  | "azureResourceName"
+  | "azureApiVersion"
+>;
+
+export function buildModelFromCredential(credential: ProviderCredentialInput) {
   const apiKey = credential.encryptedApiKey ? decryptSecret(credential.encryptedApiKey) : undefined;
 
   switch (credential.provider) {
@@ -107,80 +120,92 @@ export function buildModelFromCredential(credential: UserProviderCredential) {
 // "provider/model" gateway id string — the latter routes through Vercel AI
 // Gateway, which requires its own funded credit balance independent of any
 // user's BYOK key.
-export function definePerUserModel(fallback: LanguageModel) {
-  return defineDynamic({
-    events: {
-      "step.started": async (_event, ctx) => {
-        const userId = ctx.session.auth.current?.principalId;
+export function definePerUserModel(fallback: EveLanguageModel) {
+  return defineDynamic(async (ctx: DynamicModelContext) => {
+    const userId = ctx.session.auth.current?.principalId;
+    const isSignedIn = Boolean(userId && userId !== "local-dev" && userId !== "anonymous");
+    const memoKey = isSignedIn ? `user:${userId}` : "default-dev";
 
-        let activeProvider =
-          userId && userId !== "local-dev" && userId !== "anonymous"
-            ? await getUserModelPreference(userId)
-            : null;
+    const resolved = await ctx.memo(memoKey, async () => {
+      let activeProvider = isSignedIn ? await getUserModelPreference(userId!) : null;
+      let targetUserId = isSignedIn ? userId! : undefined;
 
-        let targetUserId = userId;
-
-        if (!activeProvider) {
-          const devPref = await getDefaultDevUserPreference();
-          if (devPref) {
-            activeProvider = devPref.activeProvider;
-            targetUserId = devPref.userId;
-          }
+      if (!activeProvider) {
+        const devPref = await getDefaultDevUserPreference();
+        if (devPref) {
+          activeProvider = devPref.activeProvider;
+          targetUserId = devPref.userId;
         }
+      }
 
-        if (!targetUserId || !activeProvider) {
-          return null;
+      if (!targetUserId || !activeProvider) {
+        return null;
+      }
+
+      let credential = await getUserProviderCredential(targetUserId, activeProvider);
+
+      if (!credential && activeProvider !== "google") {
+        credential = await getUserProviderCredential(targetUserId, "google");
+        if (credential) {
+          activeProvider = "google";
         }
+      }
 
-        try {
-          Sentry.setUser({ id: targetUserId });
-          Sentry.setConversationId(ctx.session.id);
-        } catch {
-          // ignore Sentry context errors in worker
-        }
+      if (!credential) {
+        return null;
+      }
 
-        let credential = await getUserProviderCredential(targetUserId, activeProvider);
+      return {
+        targetUserId,
+        activeProvider,
+        credential: {
+          provider: credential.provider,
+          encryptedApiKey: credential.encryptedApiKey,
+          model: credential.model,
+          baseUrl: credential.baseUrl,
+          azureResourceName: credential.azureResourceName,
+          azureApiVersion: credential.azureApiVersion,
+        },
+      };
+    });
 
-        if (!credential && activeProvider !== "google") {
-          credential = await getUserProviderCredential(targetUserId, "google");
-          if (credential) {
-            activeProvider = "google";
-          }
-        }
+    if (!resolved) {
+      return fallback;
+    }
 
-        if (!credential) {
-          return null;
-        }
+    try {
+      Sentry.setUser({ id: resolved.targetUserId });
+      Sentry.setConversationId(ctx.session.id);
+    } catch {
+      // ignore Sentry context errors in worker
+    }
 
-        try {
-          return buildModelFromCredential(credential);
-        } catch (error) {
-          try {
-            Sentry.logger.warn(
-              Sentry.logger.fmt`Falling back to the default model: ${activeProvider} was unusable`,
-              {
-                activeProvider,
-                error: error instanceof Error ? error.message : String(error),
-                sessionId: ctx.session.id,
-                userId: targetUserId,
-              },
-            );
-            Sentry.metrics.count("model_fallback", 1, {
-              attributes: { provider: activeProvider },
-            });
-          } catch {
-            // ignore
-          }
-          await recordModelFallbackNotice(ctx.session.id, activeProvider);
-          return null;
-        }
-      },
-    },
-    fallback,
+    try {
+      return buildModelFromCredential(resolved.credential);
+    } catch (error) {
+      try {
+        Sentry.logger.warn(
+          Sentry.logger.fmt`Falling back to the default model: ${resolved.activeProvider} was unusable`,
+          {
+            activeProvider: resolved.activeProvider,
+            error: error instanceof Error ? error.message : String(error),
+            sessionId: ctx.session.id,
+            userId: resolved.targetUserId,
+          },
+        );
+        Sentry.metrics.count("model_fallback", 1, {
+          attributes: { provider: resolved.activeProvider },
+        });
+      } catch {
+        // ignore
+      }
+      await recordModelFallbackNotice(ctx.session.id, resolved.activeProvider);
+      return fallback;
+    }
   });
 }
 
-function requireModel(credential: UserProviderCredential) {
+function requireModel(credential: ProviderCredentialInput) {
   return requireField(credential.model, "model");
 }
 

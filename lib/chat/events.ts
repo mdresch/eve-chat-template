@@ -1,77 +1,59 @@
-import type { HandleMessageStreamEvent } from "eve/client";
+import type { SessionStreamEvent } from "eve/client";
 
-export function isChatTurnSettledEvent(event: HandleMessageStreamEvent) {
-  return (
-    event.type === "authorization.required" ||
-    event.type === "session.completed" ||
-    event.type === "session.failed" ||
-    event.type === "session.waiting" ||
-    event.type === "turn.cancelled" ||
-    event.type === "turn.completed" ||
-    event.type === "turn.failed"
-  );
-}
-
-export function isStreamTurnBoundaryEvent(event: HandleMessageStreamEvent) {
-  return (
-    event.type === "authorization.required" ||
-    event.type === "session.completed" ||
-    event.type === "session.failed" ||
-    event.type === "session.waiting"
-  );
-}
-
-export function extractContinuationTokenFromEvents(
-  events: readonly HandleMessageStreamEvent[],
-): string | undefined {
-  for (let index = events.length - 1; index >= 0; index -= 1) {
-    const event = events[index];
-
-    if (
-      event &&
-      event.type === "session.waiting" &&
-      "data" in event &&
-      typeof event.data === "object" &&
-      event.data &&
-      "continuationToken" in event.data &&
-      typeof event.data.continuationToken === "string" &&
-      event.data.continuationToken.length > 0
-    ) {
-      return event.data.continuationToken;
-    }
+/**
+ * Runtime guard distinguishing eve v27 `SessionStreamEvent` records (which
+ * always carry `meta.position: { line, index }`) from pre-v27 legacy rows.
+ */
+export function isV27SessionStreamEvent(
+  value: unknown,
+): value is SessionStreamEvent {
+  if (!value || typeof value !== "object") {
+    return false;
   }
-
-  return undefined;
+  const candidate = value as {
+    type?: unknown;
+    meta?: { position?: { line?: unknown; index?: unknown } };
+  };
+  return (
+    typeof candidate.type === "string" &&
+    typeof candidate.meta?.position?.line === "number" &&
+    typeof candidate.meta?.position?.index === "number"
+  );
 }
 
-export function extractSessionIdFromEvents(
-  events: readonly HandleMessageStreamEvent[],
-): string | undefined {
+export function isChatTurnSettledEvent(event: SessionStreamEvent): boolean {
+  return (
+    event.type === "turn.settled" ||
+    event.type === "turn.paused" ||
+    event.type === "delivery.settled" ||
+    event.type === "session.ended" ||
+    event.type === "interaction.opened"
+  );
+}
+
+export function isStreamTurnBoundaryEvent(event: SessionStreamEvent): boolean {
+  return (
+    event.type === "turn.settled" ||
+    event.type === "turn.paused" ||
+    event.type === "session.ended" ||
+    event.type === "interaction.opened"
+  );
+}
+
+export function extractLastStreamIndex(
+  events: readonly SessionStreamEvent[],
+): number {
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index];
-
     if (!event) {
       continue;
     }
-
-    if ("sessionId" in event && typeof event.sessionId === "string" && event.sessionId.length > 0) {
-      return event.sessionId;
+    if (typeof event.meta?.next === "number") {
+      return event.meta.next;
     }
-
-    if ("data" in event && typeof event.data === "object" && event.data) {
-      if ("sessionId" in event.data && typeof event.data.sessionId === "string" && event.data.sessionId.length > 0) {
-        return event.data.sessionId;
-      }
-
-      if ("turnId" in event.data && typeof event.data.turnId === "string" && event.data.turnId.length > 0) {
-        const [possibleSessionId] = event.data.turnId.split(":");
-        if (possibleSessionId?.startsWith("wrun_")) {
-          return possibleSessionId;
-        }
-      }
+    if (typeof event.meta?.position?.line === "number") {
+      return event.meta.position.line + 1;
     }
   }
-
-  return undefined;
+  return 0;
 }
-

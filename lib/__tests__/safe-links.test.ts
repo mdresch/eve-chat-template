@@ -1,11 +1,25 @@
 import assert from "node:assert/strict";
 import test, { describe } from "node:test";
-import type { HandleMessageStreamEvent } from "eve/client";
+import type { SessionStreamEvent } from "eve/client";
 import {
   buildVsCodeSandboxHref,
   extractTurnDetailsMap,
   isSafeExternalUrl,
 } from "../chat/safe-links.ts";
+
+function v27(
+  event: Record<string, unknown>,
+  line: number,
+  index = 0,
+): SessionStreamEvent {
+  return {
+    ...event,
+    meta: {
+      at: "2026-12-30T00:00:00.000Z",
+      position: { line, index },
+    },
+  } as SessionStreamEvent;
+}
 
 describe("lib/chat/safe-links", () => {
   test("allows https URLs and single-slash relative routes, rejects unsafe schemes", () => {
@@ -31,50 +45,112 @@ describe("lib/chat/safe-links", () => {
     assert.equal(buildVsCodeSandboxHref(null), null);
   });
 
-  test("extractTurnDetailsMap aggregates steps, deduplicated tool calls, tokens, and cost", () => {
-    const events: HandleMessageStreamEvent[] = [
-      {
-        type: "actions.requested",
-        data: {
-          sequence: 0,
-          stepIndex: 0,
-          turnId: "wrun_1:turn_0",
-          actions: [
-            { kind: "tool-call", callId: "c1", toolName: "bash", input: {} },
-            { kind: "tool-call", callId: "c1", toolName: "bash", input: {} },
-            { kind: "load-skill", callId: "c2", input: { skill: "review" } },
-          ],
+  test("extractTurnDetailsMap aggregates steps, deduplicated calls, tokens, and cost", () => {
+    const events: SessionStreamEvent[] = [
+      v27(
+        {
+          type: "model.requested",
+          scope: { turnId: "wrun_1:turn_0" },
+          data: { runId: "r1", owner: { turnId: "wrun_1:turn_0" } },
         },
-      },
-      {
-        type: "step.completed",
-        data: {
-          sequence: 0,
-          stepIndex: 0,
-          turnId: "wrun_1:turn_0",
-          finishReason: "tool-calls",
-          usage: {
-            inputTokens: 100,
-            outputTokens: 40,
-            cacheReadTokens: 20,
-            costUsd: 0.001,
+        0,
+      ),
+      v27(
+        {
+          type: "call.requested",
+          scope: { turnId: "wrun_1:turn_0", runId: "r1" },
+          data: {
+            callId: "c1",
+            owner: { runId: "r1" },
+            capability: { kind: "tool", name: "bash" },
+            input: {},
           },
         },
-      },
-      {
-        type: "step.completed",
-        data: {
-          sequence: 0,
-          stepIndex: 1,
-          turnId: "wrun_1:turn_0",
-          finishReason: "stop",
-          usage: {
-            inputTokens: 150,
-            outputTokens: 60,
-            costUsd: 0.002,
+        1,
+      ),
+      v27(
+        {
+          type: "call.requested",
+          scope: { turnId: "wrun_1:turn_0", runId: "r1" },
+          data: {
+            callId: "c1",
+            owner: { runId: "r1" },
+            capability: { kind: "tool", name: "bash" },
+            input: {},
           },
         },
-      },
+        2,
+      ),
+      v27(
+        {
+          type: "call.requested",
+          scope: { turnId: "wrun_1:turn_0", runId: "r1" },
+          data: {
+            callId: "c2",
+            owner: { runId: "r1" },
+            capability: { kind: "skill", name: "review" },
+            input: { skill: "review" },
+          },
+        },
+        3,
+      ),
+      v27(
+        {
+          type: "usage.recorded",
+          scope: { turnId: "wrun_1:turn_0", runId: "r1" },
+          data: {
+            owner: { runId: "r1" },
+            kind: "model",
+            usage: {
+              inputTokens: 100,
+              outputTokens: 40,
+              cacheReadTokens: 20,
+              cacheWriteTokens: 0,
+              costUsd: 0.001,
+            },
+          },
+        },
+        4,
+      ),
+      v27(
+        {
+          type: "model.settled",
+          scope: { turnId: "wrun_1:turn_0" },
+          data: { runId: "r1", outcome: "completed", finishReason: "tool-calls" },
+        },
+        5,
+      ),
+      v27(
+        {
+          type: "model.requested",
+          data: { runId: "r2", owner: { turnId: "wrun_1:turn_0" } },
+        },
+        6,
+      ),
+      v27(
+        {
+          type: "usage.recorded",
+          data: {
+            owner: { runId: "r2" },
+            kind: "model",
+            usage: {
+              inputTokens: 150,
+              outputTokens: 60,
+              cacheReadTokens: 0,
+              cacheWriteTokens: 0,
+              costUsd: 0.002,
+            },
+          },
+        },
+        7,
+      ),
+      v27(
+        {
+          type: "model.settled",
+          data: { runId: "r2", outcome: "completed", finishReason: "stop" },
+        },
+        8,
+      ),
     ];
 
     const map = extractTurnDetailsMap(events);

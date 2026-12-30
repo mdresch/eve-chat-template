@@ -1,4 +1,4 @@
-import type { HandleMessageStreamEvent } from "eve/client";
+import type { SessionStreamEvent } from "eve/client";
 
 export type TaskStep = {
   id: string;
@@ -6,12 +6,6 @@ export type TaskStep = {
   detail?: string;
   status: "pending" | "in_progress" | "completed" | "failed";
 };
-
-type ActionsRequestedEvent = Extract<
-  HandleMessageStreamEvent,
-  { type: "actions.requested" }
->;
-type RuntimeAction = ActionsRequestedEvent["data"]["actions"][number];
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   if (typeof value === "object" && value !== null && !Array.isArray(value)) {
@@ -133,56 +127,35 @@ function formatToolTitle(
   }
 }
 
-function formatActionTitle(action: RuntimeAction): {
-  title: string;
-  detail?: string;
-} {
-  // Handle eve's RuntimeActionRequest discriminated union safely.
-  switch (action.kind) {
-    case "tool-call":
-      return formatToolTitle(action.toolName, asRecord(action.input));
-    case "load-skill":
+function formatCapabilityTitle(
+  capability:
+    | {
+        readonly kind?: string;
+        readonly name?: string;
+        readonly label?: string;
+        readonly remote?: boolean;
+      }
+    | undefined,
+  input?: Record<string, unknown>,
+): { title: string; detail?: string } {
+  switch (capability?.kind) {
+    case "tool":
+      return formatToolTitle(capability.name, input);
+    case "skill":
       return {
         title: "Loading skill",
-        detail: readString(asRecord(action.input), [
-          "skill",
-          "name",
-          "skillName",
-        ]),
+        detail:
+          readString(input, ["skill", "name", "skillName"]) ??
+          capability.name ??
+          undefined,
       };
-    case "subagent-call":
+    case "agent":
       return {
-        title: "Running subagent",
-        detail: action.subagentName || action.name || undefined,
+        title: capability.remote ? "Running remote agent" : "Running subagent",
+        detail: capability.label || capability.name || undefined,
       };
-    case "remote-agent-call":
-      return {
-        title: "Running remote agent",
-        detail: action.remoteAgentName || action.name || undefined,
-      };
-    default: {
-      // Defensive runtime fallback for malformed or legacy persisted events.
-      const raw = asRecord(action);
-      const toolName = readString(raw, ["toolName"]);
-      if (toolName) {
-        return formatToolTitle(toolName, asRecord(raw?.input));
-      }
-      const subagentName = readString(raw, ["subagentName"]);
-      if (subagentName) {
-        return {
-          title: "Running subagent",
-          detail: subagentName,
-        };
-      }
-      const remoteAgentName = readString(raw, ["remoteAgentName"]);
-      if (remoteAgentName) {
-        return {
-          title: "Running remote agent",
-          detail: remoteAgentName,
-        };
-      }
+    default:
       return { title: "Running action" };
-    }
   }
 }
 
@@ -193,7 +166,7 @@ export type PlannedStepInput = {
 };
 
 export function deriveTaskSteps(
-  events: readonly HandleMessageStreamEvent[],
+  events: readonly SessionStreamEvent[],
   options?: {
     readonly awaitingNextTurn?: boolean;
     readonly plannedSteps?: readonly PlannedStepInput[];
@@ -218,13 +191,10 @@ export function deriveTaskSteps(
   let hasTextAppended = false;
   const isTurnSettled = turnEvents.some(
     (e) =>
-      e.type === "turn.completed" ||
-      e.type === "turn.cancelled" ||
-      e.type === "session.waiting" ||
-      e.type === "session.completed" ||
-      e.type === "turn.failed" ||
-      e.type === "session.failed" ||
-      e.type === "input.requested",
+      e.type === "turn.settled" ||
+      e.type === "turn.paused" ||
+      e.type === "session.ended" ||
+      e.type === "interaction.opened",
   );
 
   // When a follow-up turn has been submitted but its `turn.started` event has
@@ -248,44 +218,51 @@ export function deriveTaskSteps(
     string,
     { status: "completed" | "failed"; error?: string }
   >();
+  const partKinds = new Map<string, string>();
 
-  // Collect action results and turn progress flags first
+  // Collect call settlements and turn progress flags first
   for (const event of turnEvents) {
-    if (event.type === "action.result") {
-      const legacy = event.data as unknown as {
-        readonly callId?: unknown;
-        readonly error?: unknown;
-      };
-      const callId =
-        event.data?.result?.callId ??
-        (typeof legacy?.callId === "string" ? legacy.callId : undefined);
+    if (event.type === "call.settled") {
+      const callId = event.data?.callId;
       if (callId) {
-        const errorValue: unknown = event.data?.error ?? legacy?.error;
-        const errorRecord = asRecord(errorValue);
-        const errorMessage =
-          typeof errorValue === "string"
-            ? errorValue
-            : typeof errorRecord?.message === "string"
-              ? errorRecord.message
-              : undefined;
+        const outcome = event.data?.outcome;
         const isFailed =
-          event.data?.status === "failed" ||
-          event.data?.status === "rejected" ||
-          Boolean(errorValue) ||
-          Boolean(event.data?.result?.isError);
+          outcome === "failed" ||
+          outcome === "rejected" ||
+          outcome === "abandoned";
+        const errorMessage =
+          typeof event.data?.error?.message === "string"
+            ? event.data.error.message
+            : undefined;
         toolResults.set(callId, {
           status: isFailed ? "failed" : "completed",
           error: errorMessage,
         });
       }
-    } else if (event.type === "actions.requested") {
-      if (Array.isArray(event.data?.actions) && event.data.actions.length > 0) {
+    } else if (event.type === "call.requested") {
+      const cap = event.data?.capability;
+      if (cap?.kind !== "control" && !cap?.hidden) {
         hasActions = true;
       }
-    } else if (event.type === "reasoning.appended") {
-      hasReasoning = true;
-    } else if (event.type === "message.appended") {
-      hasTextAppended = true;
+    } else if (event.type === "content.delta") {
+      const kind = event.data?.kind ?? partKinds.get(event.data?.partId);
+      if (event.data?.partId && event.data?.kind) {
+        partKinds.set(event.data.partId, event.data.kind);
+      }
+      if (kind === "reasoning") {
+        hasReasoning = true;
+      } else if (kind === "text") {
+        hasTextAppended = true;
+      }
+    } else if (event.type === "content.completed") {
+      if (event.data?.partId && event.data?.kind) {
+        partKinds.set(event.data.partId, event.data.kind);
+      }
+      if (event.data?.kind === "reasoning") {
+        hasReasoning = true;
+      } else if (event.data?.kind === "text") {
+        hasTextAppended = true;
+      }
     }
   }
 
@@ -301,57 +278,57 @@ export function deriveTaskSteps(
     });
   }
 
-  // 2. Action / Tool stages (deduplicated by callId)
+  // 2. Call / Tool stages (deduplicated by callId)
   const actionStepIndices = new Map<string, number>();
   const matchedPlannedIndices = new Set<number>();
   let fallbackActionIndex = 0;
 
   for (const event of turnEvents) {
-    if (event.type === "actions.requested") {
-      const actions = event.data?.actions;
-      if (Array.isArray(actions)) {
-        for (const action of actions) {
-          const raw = asRecord(action);
-          const callId =
-            typeof raw?.callId === "string" && raw.callId.length > 0
-              ? raw.callId
-              : `action-${fallbackActionIndex++}`;
-          const actionToolName =
-            typeof raw?.toolName === "string" ? raw.toolName : undefined;
-          if (actionToolName && plannedSteps.length > 0) {
-            const matchIndex = plannedSteps.findIndex(
-              (planned, idx) =>
-                !matchedPlannedIndices.has(idx) &&
-                planned.toolName === actionToolName,
-            );
-            if (matchIndex !== -1) {
-              matchedPlannedIndices.add(matchIndex);
-            }
-          }
-          const res = toolResults.get(callId);
-          const { title, detail } = formatActionTitle(action);
-          let status: TaskStep["status"] = "in_progress";
-          if (res) {
-            status = res.status;
-          } else if (isTurnSettled) {
-            status = "completed";
-          }
-
-          const step: TaskStep = {
-            id: callId,
-            title,
-            detail: res?.error ? `Error: ${res.error}` : detail,
-            status,
-          };
-
-          const existingIndex = actionStepIndices.get(callId);
-          if (existingIndex !== undefined) {
-            steps[existingIndex] = step;
-          } else {
-            actionStepIndices.set(callId, steps.length);
-            steps.push(step);
-          }
+    if (event.type === "call.requested") {
+      const capability = event.data?.capability;
+      if (capability?.kind === "control" || capability?.hidden) {
+        continue;
+      }
+      const callId =
+        typeof event.data?.callId === "string" && event.data.callId.length > 0
+          ? event.data.callId
+          : `action-${fallbackActionIndex++}`;
+      const callName =
+        typeof capability?.name === "string" ? capability.name : undefined;
+      if (callName && plannedSteps.length > 0) {
+        const matchIndex = plannedSteps.findIndex(
+          (planned, idx) =>
+            !matchedPlannedIndices.has(idx) && planned.toolName === callName,
+        );
+        if (matchIndex !== -1) {
+          matchedPlannedIndices.add(matchIndex);
         }
+      }
+      const res = toolResults.get(callId);
+      const { title, detail } = formatCapabilityTitle(
+        capability,
+        asRecord(event.data?.input),
+      );
+      let status: TaskStep["status"] = "in_progress";
+      if (res) {
+        status = res.status;
+      } else if (isTurnSettled) {
+        status = "completed";
+      }
+
+      const step: TaskStep = {
+        id: callId,
+        title,
+        detail: res?.error ? `Error: ${res.error}` : detail,
+        status,
+      };
+
+      const existingIndex = actionStepIndices.get(callId);
+      if (existingIndex !== undefined) {
+        steps[existingIndex] = step;
+      } else {
+        actionStepIndices.set(callId, steps.length);
+        steps.push(step);
       }
     }
   }
@@ -365,22 +342,17 @@ export function deriveTaskSteps(
     });
   }
 
-  // 3. Check for turn/step failure events
+  // 3. Check for turn/model/session failure events
   let failureMessage: string | undefined;
   let isTurnFailed = false;
   for (const event of turnEvents) {
     if (
-      event.type === "step.failed" ||
-      event.type === "turn.failed" ||
-      event.type === "session.failed"
+      (event.type === "turn.settled" && event.data?.outcome === "failed") ||
+      (event.type === "model.settled" && event.data?.outcome === "failed") ||
+      (event.type === "session.ended" && event.data?.outcome === "failed")
     ) {
       isTurnFailed = true;
-      const details = asRecord(event.data?.details);
-      const detailsMessage =
-        typeof details?.message === "string" ? details.message : undefined;
-      const eventMessage =
-        typeof event.data?.message === "string" ? event.data.message : undefined;
-      failureMessage = detailsMessage || eventMessage || "Execution failed";
+      failureMessage = event.data?.error?.message || "Execution failed";
     }
   }
 

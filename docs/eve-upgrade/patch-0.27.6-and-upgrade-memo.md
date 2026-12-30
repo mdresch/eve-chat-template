@@ -161,3 +161,19 @@ In either case, delete `.eve/.workflow-data` before booting `eve@1.30.0` locally
 1. **Target version:** Proceed with **Option 1 (`eve@1.30.0`)** or **Option 2 (`eve@0.27.13`)**?
 2. **Saved `chat_event` history (for Option 1):** Keep pre-upgrade chats as **read-only legacy transcripts** (recommended) or start with a **clean slate**?
 3. **Workspace hygiene:** Should current uncommitted Workspace Library Phases 1–4, starter templates, and chat-stuck fixes be committed to a checkpoint branch/commit first before starting the `eve` upgrade?
+
+---
+
+## Outcome (Verified)
+
+**Completed:** 2026-12-30  
+**Decisions applied:** Checkpoint commit created first (`47aae51`), upgraded to **Option 1 (`eve@1.30.0`)**, and applied **Option B** (clean slate for pre-v27 saved `chat_event` rows; Workspace Library, Canvas artifacts/versions, and Chat Templates remain intact).
+
+- **Patch no longer required:** Deleted `patches/eve@0.27.6.patch` and `pnpm-workspace.yaml`. Both upstream fixes held cleanly on Windows without any patch.
+- **Dependencies upgraded:** `eve@1.30.0`, `ai@7.1.23`, `zod@4.6.7`, `@vercel/connect@2.10.0`, `@github-tools/eve-extension@0.16.0`, and `@upstash/agentkit-eve-extension@0.22.0`.
+- **Migrated runtime & UI:** Updated `agent/model-config.ts`, `agent/sandbox.ts`, `agent/tools/bash.ts`, `agent/tools/workflow.ts`, `lib/chat/*`, `lib/templates/context.ts`, `lib/db/{schema,queries}.ts`, `app/actions/chat.ts`, `app/api/chats/[id]/{events,snapshot,skip-authorization}/route.ts`, `components/chat/{message,task-progress}.tsx`, and `app/_components/agent-chat.tsx` (now using native `useEveAgent` and `eve/events`).
+- **Verification:**
+  - `node --test lib/__tests__/*.test.ts`: **128 passed, 0 failed**.
+  - `next typegen` + `tsgo --noEmit -p tsconfig.json`: **0 errors**.
+  - `eve build`: **exit 0**, built `.output` cleanly with no patch (root agent + all 6 nested `pmbok-specialist` subagents).
+  - `npm run dev`: booted `[eve:dev]` cleanly at `http://127.0.0.1:53667` after clearing stale `.eve/.workflow-data`; `/` and `/chat/[id]` returned `200`.

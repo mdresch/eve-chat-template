@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test, { describe } from "node:test";
-import type { HandleMessageStreamEvent } from "eve/client";
+import type { SessionStreamEvent } from "eve/client";
 import {
   BUILTIN_TEMPLATE_BLOCKS,
   buildTemplateContext,
@@ -256,54 +256,65 @@ describe("lib/templates/engine", () => {
 describe("lib/templates/context", () => {
   test("builds context from viewer, chat, events, connections, and strips forbidden param keys", () => {
     const longOutput = "x".repeat(600);
-    const events: HandleMessageStreamEvent[] = [
+    const events = [
       {
-        type: "message.received",
-        data: { message: "Check status", sequence: 1, turnId: "t1" },
-      },
-      {
-        type: "action.result",
+        type: "delivery.consumed",
         data: {
-          sequence: 1,
-          stepIndex: 0,
+          deliveryId: "d1",
           turnId: "t1",
-          status: "completed",
-          result: {
-            kind: "tool-result",
-            callId: "c1",
-            toolName: "bash",
-            output: longOutput,
-          },
+          parts: [{ kind: "text", text: "Check status" }],
         },
+        meta: { at: "2026-12-30T00:00:00.000Z", position: { line: 0, index: 0 } },
       },
       {
-        type: "action.result",
+        type: "call.requested",
         data: {
-          sequence: 1,
-          stepIndex: 1,
-          turnId: "t1",
-          status: "failed",
+          callId: "c1",
+          owner: { runId: "r1" },
+          capability: { kind: "tool", name: "bash" },
+          input: {},
+        },
+        meta: { at: "2026-12-30T00:00:00.000Z", position: { line: 1, index: 0 } },
+      },
+      {
+        type: "call.settled",
+        data: {
+          callId: "c1",
+          outcome: "completed",
+          output: longOutput,
+        },
+        meta: { at: "2026-12-30T00:00:00.000Z", position: { line: 2, index: 0 } },
+      },
+      {
+        type: "call.requested",
+        data: {
+          callId: "c2",
+          owner: { runId: "r1" },
+          capability: { kind: "skill", name: "deploy_guide" },
+          input: {},
+        },
+        meta: { at: "2026-12-30T00:00:00.000Z", position: { line: 3, index: 0 } },
+      },
+      {
+        type: "call.settled",
+        data: {
+          callId: "c2",
+          outcome: "failed",
           error: { code: "ERR", message: "Skill missing" },
-          result: {
-            kind: "load-skill-result",
-            callId: "c2",
-            name: "deploy_guide",
-            output: "err",
-            isError: true,
-          },
         },
+        meta: { at: "2026-12-30T00:00:00.000Z", position: { line: 4, index: 0 } },
       },
       {
-        type: "message.completed",
+        type: "content.completed",
         data: {
-          finishReason: "stop",
-          message: "Completed check.",
-          sequence: 1,
-          stepIndex: 2,
-          turnId: "t1",
+          partId: "p1",
+          kind: "text",
+          phase: "reply",
+          value: "Completed check.",
         },
+        meta: { at: "2026-12-30T00:00:00.000Z", position: { line: 5, index: 0 } },
       },
-    ];
+    ] as SessionStreamEvent[];
 
     const params = JSON.parse(
       '{"target":"staging","__proto__":"evil","constructor":"evil"}',
@@ -337,7 +348,7 @@ describe("lib/templates/context", () => {
     );
 
     const truncatedCtx = buildTemplateContext({
-      events: events.slice(0, 2),
+      events: events.slice(0, 3),
     });
     assert.equal(truncatedCtx.tool_result.summary.length, 501);
     assert.ok(truncatedCtx.tool_result.summary.endsWith("…"));

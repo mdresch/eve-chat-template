@@ -1,4 +1,4 @@
-import type { HandleMessageStreamEvent, SessionState } from "eve/client";
+import type { ClientSessionState, SessionStreamEvent } from "eve/client";
 
 export type Viewer = {
   readonly email: string;
@@ -23,11 +23,11 @@ export type ChatListPage = {
 };
 
 export type ActiveChat = {
-  readonly events: readonly HandleMessageStreamEvent[];
+  readonly events: readonly SessionStreamEvent[];
   readonly id: string;
   readonly pendingUserMessage: string | null;
   readonly sandboxContainerName: string | null;
-  readonly session: SessionState | undefined;
+  readonly session: ClientSessionState | undefined;
   readonly title: string;
 };
 

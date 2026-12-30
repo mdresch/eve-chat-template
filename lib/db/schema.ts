@@ -10,7 +10,7 @@ import {
   timestamp,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
-import type { HandleMessageStreamEvent, SessionState } from "eve/client";
+import type { ClientSessionState, SessionStreamEvent } from "eve/client";
 import {
   WORKSPACE_ARTIFACT_KINDS,
   type WorkspaceArtifactAuthor,
@@ -83,7 +83,7 @@ export const chat = pgTable(
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
     title: text("title").notNull().default("New chat"),
-    eveSession: jsonb("eve_session").$type<SessionState | null>(),
+    eveSession: jsonb("eve_session").$type<ClientSessionState | null>(),
     // Docker container backing this chat's sandbox, if any. Set by
     // agent/tools/bash.ts on each bash call — a stable, server-recorded
     // fallback for surfacing which container to attach VS Code to, since
@@ -108,7 +108,7 @@ export const chatEvent = pgTable(
       .notNull()
       .references(() => chat.id, { onDelete: "cascade" }),
     eventIndex: integer("event_index").notNull(),
-    event: jsonb("event").$type<HandleMessageStreamEvent>().notNull().default(sql`'{}'::jsonb`),
+    event: jsonb("event").$type<SessionStreamEvent>().notNull().default(sql`'{}'::jsonb`),
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (table) => [

@@ -1,30 +1,44 @@
 import assert from "node:assert/strict";
 import test, { describe } from "node:test";
-import type { HandleMessageStreamEvent } from "eve/client";
+import type { SessionStreamEvent } from "eve/client";
 import { deriveTaskSteps } from "../chat/task-progress.ts";
 
+function v27(
+  event: Record<string, unknown>,
+  line: number,
+  index = 0,
+): SessionStreamEvent {
+  return {
+    ...event,
+    meta: {
+      at: "2026-12-30T00:00:00.000Z",
+      position: { line, index },
+    },
+  } as SessionStreamEvent;
+}
+
 describe("lib/chat/task-progress", () => {
-  test("handles load-skill action without toolName", () => {
-    const events: HandleMessageStreamEvent[] = [
-      {
-        type: "turn.started",
-        data: { sequence: 1, turnId: "turn-1" },
-      },
-      {
-        type: "actions.requested",
-        data: {
-          sequence: 2,
-          stepIndex: 0,
-          turnId: "turn-1",
-          actions: [
-            {
-              kind: "load-skill",
-              callId: "call-skill-1",
-              input: { skill: "pmbok-risk" },
-            },
-          ],
+  test("handles skill call capability", () => {
+    const events: SessionStreamEvent[] = [
+      v27(
+        {
+          type: "turn.started",
+          data: { turnId: "turn-1", cause: { deliveryId: "d1" }, follows: null },
         },
-      },
+        0,
+      ),
+      v27(
+        {
+          type: "call.requested",
+          data: {
+            callId: "call-skill-1",
+            owner: { runId: "r1" },
+            capability: { kind: "skill", name: "pmbok-risk" },
+            input: { skill: "pmbok-risk" },
+          },
+        },
+        1,
+      ),
     ];
 
     const steps = deriveTaskSteps(events);
@@ -38,40 +52,39 @@ describe("lib/chat/task-progress", () => {
     ]);
   });
 
-  test("handles subagent-call and remote-agent-call actions without toolName", () => {
-    const events: HandleMessageStreamEvent[] = [
-      {
-        type: "turn.started",
-        data: { sequence: 1, turnId: "turn-2" },
-      },
-      {
-        type: "actions.requested",
-        data: {
-          sequence: 2,
-          stepIndex: 0,
-          turnId: "turn-2",
-          actions: [
-            {
-              kind: "subagent-call",
-              callId: "call-sub-1",
-              description: "Analyze schedule",
-              input: { topic: "risk" },
-              name: "PMBOK",
-              nodeId: "node-1",
-              subagentName: "pmbok-specialist",
-            },
-            {
-              kind: "remote-agent-call",
-              callId: "call-remote-1",
-              description: "Query remote",
-              input: { query: "status" },
-              name: "Remote",
-              nodeId: "node-2",
-              remoteAgentName: "ops-agent",
-            },
-          ],
+  test("handles subagent and remote agent capabilities", () => {
+    const events: SessionStreamEvent[] = [
+      v27(
+        {
+          type: "turn.started",
+          data: { turnId: "turn-2", cause: { deliveryId: "d2" }, follows: null },
         },
-      },
+        0,
+      ),
+      v27(
+        {
+          type: "call.requested",
+          data: {
+            callId: "call-sub-1",
+            owner: { runId: "r1" },
+            capability: { kind: "agent", name: "pmbok-specialist" },
+            input: { topic: "risk" },
+          },
+        },
+        1,
+      ),
+      v27(
+        {
+          type: "call.requested",
+          data: {
+            callId: "call-remote-1",
+            owner: { runId: "r1" },
+            capability: { kind: "agent", name: "ops-agent", remote: true },
+            input: { query: "status" },
+          },
+        },
+        2,
+      ),
     ];
 
     const steps = deriveTaskSteps(events);
@@ -91,34 +104,51 @@ describe("lib/chat/task-progress", () => {
     ]);
   });
 
-  test("formats known and unknown tool-call actions", () => {
-    const events: HandleMessageStreamEvent[] = [
-      {
-        type: "turn.started",
-        data: { sequence: 1, turnId: "turn-3" },
-      },
-      {
-        type: "actions.requested",
-        data: {
-          sequence: 2,
-          stepIndex: 0,
-          turnId: "turn-3",
-          actions: [
-            {
-              kind: "tool-call",
-              callId: "call-bash-1",
-              toolName: "bash",
-              input: { command: "ls -la" },
-            },
-            {
-              kind: "tool-call",
-              callId: "call-custom-1",
-              toolName: "custom_tool_name",
-              input: {},
-            },
-          ],
+  test("formats known and unknown tool capabilities and skips control/hidden calls", () => {
+    const events: SessionStreamEvent[] = [
+      v27(
+        {
+          type: "turn.started",
+          data: { turnId: "turn-3", cause: { deliveryId: "d3" }, follows: null },
         },
-      },
+        0,
+      ),
+      v27(
+        {
+          type: "call.requested",
+          data: {
+            callId: "call-ctrl-1",
+            owner: { runId: "r1" },
+            capability: { kind: "control", name: "wait" },
+            input: {},
+          },
+        },
+        1,
+      ),
+      v27(
+        {
+          type: "call.requested",
+          data: {
+            callId: "call-bash-1",
+            owner: { runId: "r1" },
+            capability: { kind: "tool", name: "bash" },
+            input: { command: "ls -la" },
+          },
+        },
+        2,
+      ),
+      v27(
+        {
+          type: "call.requested",
+          data: {
+            callId: "call-custom-1",
+            owner: { runId: "r1" },
+            capability: { kind: "tool", name: "custom_tool_name" },
+            input: {},
+          },
+        },
+        3,
+      ),
     ];
 
     const steps = deriveTaskSteps(events);
@@ -138,22 +168,23 @@ describe("lib/chat/task-progress", () => {
     ]);
   });
 
-  test("does not throw on malformed persisted action missing kind and toolName", () => {
+  test("does not throw on malformed call.requested missing capability fields", () => {
     const events = [
-      {
-        type: "turn.started",
-        data: { sequence: 1, turnId: "turn-4" },
-      },
-      {
-        type: "actions.requested",
-        data: {
-          sequence: 2,
-          stepIndex: 0,
-          turnId: "turn-4",
-          actions: [{ callId: "call-malformed-1", input: {} }],
+      v27(
+        {
+          type: "turn.started",
+          data: { turnId: "turn-4", cause: { deliveryId: "d4" }, follows: null },
         },
-      },
-    ] as unknown as HandleMessageStreamEvent[];
+        0,
+      ),
+      v27(
+        {
+          type: "call.requested",
+          data: { callId: "call-malformed-1", input: {} },
+        },
+        1,
+      ),
+    ] as unknown as SessionStreamEvent[];
 
     const steps = deriveTaskSteps(events);
     assert.deepEqual(steps, [
@@ -166,45 +197,38 @@ describe("lib/chat/task-progress", () => {
     ]);
   });
 
-  test("marks action failed with structured ActionResultError message", () => {
-    const events: HandleMessageStreamEvent[] = [
-      {
-        type: "turn.started",
-        data: { sequence: 1, turnId: "turn-5" },
-      },
-      {
-        type: "actions.requested",
-        data: {
-          sequence: 2,
-          stepIndex: 0,
-          turnId: "turn-5",
-          actions: [
-            {
-              kind: "tool-call",
-              callId: "call-err-1",
-              toolName: "bash",
-              input: { command: "exit 1" },
-            },
-          ],
+  test("marks call failed with structured error message on call.settled", () => {
+    const events: SessionStreamEvent[] = [
+      v27(
+        {
+          type: "turn.started",
+          data: { turnId: "turn-5", cause: { deliveryId: "d5" }, follows: null },
         },
-      },
-      {
-        type: "action.result",
-        data: {
-          sequence: 3,
-          stepIndex: 0,
-          turnId: "turn-5",
-          status: "failed",
-          error: { code: "ERR", message: "boom" },
-          result: {
-            kind: "tool-result",
+        0,
+      ),
+      v27(
+        {
+          type: "call.requested",
+          data: {
             callId: "call-err-1",
-            toolName: "bash",
-            output: "boom",
-            isError: true,
+            owner: { runId: "r1" },
+            capability: { kind: "tool", name: "bash" },
+            input: { command: "exit 1" },
           },
         },
-      },
+        1,
+      ),
+      v27(
+        {
+          type: "call.settled",
+          data: {
+            callId: "call-err-1",
+            outcome: "failed",
+            error: { code: "ERR", message: "boom" },
+          },
+        },
+        2,
+      ),
     ];
 
     const steps = deriveTaskSteps(events);
@@ -218,37 +242,34 @@ describe("lib/chat/task-progress", () => {
     ]);
   });
 
-  test("marks analysis step completed once actions are requested", () => {
-    const events: HandleMessageStreamEvent[] = [
-      {
-        type: "turn.started",
-        data: { sequence: 1, turnId: "turn-6" },
-      },
-      {
-        type: "reasoning.appended",
-        data: {
-          sequence: 2,
-          stepIndex: 0,
-          turnId: "turn-6",
-          reasoningDelta: "Thinking...",
-          reasoningSoFar: "Thinking...",
+  test("marks analysis step completed once calls are requested", () => {
+    const events: SessionStreamEvent[] = [
+      v27(
+        {
+          type: "turn.started",
+          data: { turnId: "turn-6", cause: { deliveryId: "d6" }, follows: null },
         },
-      },
-      {
-        type: "actions.requested",
-        data: {
-          sequence: 3,
-          stepIndex: 0,
-          turnId: "turn-6",
-          actions: [
-            {
-              kind: "load-skill",
-              callId: "call-skill-2",
-              input: { skill: "pmbok-risk" },
-            },
-          ],
+        0,
+      ),
+      v27(
+        {
+          type: "content.delta",
+          data: { partId: "r_part", kind: "reasoning", delta: "Thinking..." },
         },
-      },
+        1,
+      ),
+      v27(
+        {
+          type: "call.requested",
+          data: {
+            callId: "call-skill-2",
+            owner: { runId: "r1" },
+            capability: { kind: "skill", name: "pmbok-risk" },
+            input: { skill: "pmbok-risk" },
+          },
+        },
+        2,
+      ),
     ];
 
     const steps = deriveTaskSteps(events);
@@ -268,32 +289,28 @@ describe("lib/chat/task-progress", () => {
   });
 
   test("returns fresh in-progress step when awaitingNextTurn after a settled turn", () => {
-    const settledEvents: HandleMessageStreamEvent[] = [
-      {
-        type: "turn.started",
-        data: { sequence: 0, turnId: "turn-0" },
-      },
-      {
-        type: "message.appended",
-        data: {
-          sequence: 0,
-          stepIndex: 0,
-          turnId: "turn-0",
-          messageDelta: "Done",
-          messageSoFar: "Done",
+    const settledEvents: SessionStreamEvent[] = [
+      v27(
+        {
+          type: "turn.started",
+          data: { turnId: "turn-0", cause: { deliveryId: "d0" }, follows: null },
         },
-      },
-      {
-        type: "turn.completed",
-        data: { sequence: 0, turnId: "turn-0" },
-      },
-      {
-        type: "session.waiting",
-        data: {
-          continuationToken: "eve:tok-1",
-          wait: "next-user-message",
+        0,
+      ),
+      v27(
+        {
+          type: "content.delta",
+          data: { partId: "t_part", kind: "text", delta: "Done" },
         },
-      },
+        1,
+      ),
+      v27(
+        {
+          type: "turn.settled",
+          data: { turnId: "turn-0", outcome: "completed" },
+        },
+        2,
+      ),
     ];
 
     assert.deepEqual(deriveTaskSteps(settledEvents, { awaitingNextTurn: true }), [
@@ -306,45 +323,53 @@ describe("lib/chat/task-progress", () => {
   });
 
   test("renders active turn steps when awaitingNextTurn and a new turn has started", () => {
-    const openNewTurnEvents: HandleMessageStreamEvent[] = [
-      {
-        type: "turn.started",
-        data: { sequence: 0, turnId: "turn-0" },
-      },
-      {
-        type: "turn.completed",
-        data: { sequence: 0, turnId: "turn-0" },
-      },
-      {
-        type: "turn.started",
-        data: { sequence: 1, turnId: "turn-1" },
-      },
-      {
-        type: "actions.requested",
-        data: {
-          sequence: 1,
-          stepIndex: 0,
-          turnId: "turn-1",
-          actions: [
-            {
-              kind: "tool-call",
-              callId: "call-1",
-              toolName: "bash",
-              input: { command: "echo hi" },
-            },
-          ],
+    const openNewTurnEvents: SessionStreamEvent[] = [
+      v27(
+        {
+          type: "turn.started",
+          data: { turnId: "turn-0", cause: { deliveryId: "d0" }, follows: null },
         },
-      },
+        0,
+      ),
+      v27(
+        {
+          type: "turn.settled",
+          data: { turnId: "turn-0", outcome: "completed" },
+        },
+        1,
+      ),
+      v27(
+        {
+          type: "turn.started",
+          data: { turnId: "turn-1", cause: { deliveryId: "d1" }, follows: "turn-0" },
+        },
+        2,
+      ),
+      v27(
+        {
+          type: "call.requested",
+          data: {
+            callId: "call-1",
+            owner: { runId: "r1" },
+            capability: { kind: "tool", name: "bash" },
+            input: { command: "echo hi" },
+          },
+        },
+        3,
+      ),
     ];
 
-    assert.deepEqual(deriveTaskSteps(openNewTurnEvents, { awaitingNextTurn: true }), [
-      {
-        id: "call-1",
-        title: "Running sandbox command",
-        detail: "echo hi",
-        status: "in_progress",
-      },
-    ]);
+    assert.deepEqual(
+      deriveTaskSteps(openNewTurnEvents, { awaitingNextTurn: true }),
+      [
+        {
+          id: "call-1",
+          title: "Running sandbox command",
+          detail: "echo hi",
+          status: "in_progress",
+        },
+      ],
+    );
   });
 
   test("includes plannedSteps as pending before turn starts and reconciles mid-turn", () => {
@@ -353,7 +378,6 @@ describe("lib/chat/task-progress", () => {
       { id: "planned:1:read_file", title: "Read report", toolName: "read_file" },
     ];
 
-    // Before the new turn starts
     assert.deepEqual(
       deriveTaskSteps([], { awaitingNextTurn: true, plannedSteps }),
       [
@@ -367,25 +391,26 @@ describe("lib/chat/task-progress", () => {
       ],
     );
 
-    // Mid-turn: first planned tool (bash) has started, second (read_file) is still pending
-    const midTurnEvents: HandleMessageStreamEvent[] = [
-      { type: "turn.started", data: { sequence: 0, turnId: "turn-0" } },
-      {
-        type: "actions.requested",
-        data: {
-          sequence: 0,
-          stepIndex: 0,
-          turnId: "turn-0",
-          actions: [
-            {
-              kind: "tool-call",
-              callId: "call-bash",
-              toolName: "bash",
-              input: { command: "pnpm test" },
-            },
-          ],
+    const midTurnEvents: SessionStreamEvent[] = [
+      v27(
+        {
+          type: "turn.started",
+          data: { turnId: "turn-0", cause: { deliveryId: "d0" }, follows: null },
         },
-      },
+        0,
+      ),
+      v27(
+        {
+          type: "call.requested",
+          data: {
+            callId: "call-bash",
+            owner: { runId: "r1" },
+            capability: { kind: "tool", name: "bash" },
+            input: { command: "pnpm test" },
+          },
+        },
+        1,
+      ),
     ];
     assert.deepEqual(deriveTaskSteps(midTurnEvents, { plannedSteps }), [
       {
@@ -397,10 +422,15 @@ describe("lib/chat/task-progress", () => {
       { id: "planned:1:read_file", title: "Read report", status: "pending" },
     ]);
 
-    // Settled turn marks remaining planned steps completed
-    const settledEvents: HandleMessageStreamEvent[] = [
+    const settledEvents: SessionStreamEvent[] = [
       ...midTurnEvents,
-      { type: "turn.completed", data: { sequence: 0, turnId: "turn-0" } },
+      v27(
+        {
+          type: "turn.settled",
+          data: { turnId: "turn-0", outcome: "completed" },
+        },
+        2,
+      ),
     ];
     assert.deepEqual(deriveTaskSteps(settledEvents, { plannedSteps }), [
       {
@@ -410,6 +440,39 @@ describe("lib/chat/task-progress", () => {
         status: "completed",
       },
       { id: "planned:1:read_file", title: "Read report", status: "completed" },
+    ]);
+  });
+
+  test("marks step failed on model.settled failure", () => {
+    const events: SessionStreamEvent[] = [
+      v27(
+        {
+          type: "turn.started",
+          data: { turnId: "turn-7", cause: { deliveryId: "d7" }, follows: null },
+        },
+        0,
+      ),
+      v27(
+        {
+          type: "model.settled",
+          data: {
+            runId: "r1",
+            outcome: "failed",
+            error: { code: "MODEL_ERR", message: "Rate limit exceeded" },
+          },
+        },
+        1,
+      ),
+    ];
+
+    const steps = deriveTaskSteps(events);
+    assert.deepEqual(steps, [
+      {
+        id: "initial",
+        title: "Analyzing request & planning tasks",
+        status: "failed",
+        detail: "Rate limit exceeded",
+      },
     ]);
   });
 });

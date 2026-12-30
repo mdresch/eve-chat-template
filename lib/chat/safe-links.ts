@@ -1,4 +1,4 @@
-import type { HandleMessageStreamEvent } from "eve/client";
+import type { SessionStreamEvent } from "eve/client";
 
 const SAFE_RELATIVE_PATH = /^\/(?!\/)/;
 
@@ -51,7 +51,7 @@ export type TurnDetailsSummary = {
 };
 
 export function extractTurnDetailsMap(
-  events: readonly HandleMessageStreamEvent[],
+  events: readonly SessionStreamEvent[],
 ): Map<string, TurnDetailsSummary> {
   const map = new Map<
     string,
@@ -67,6 +67,7 @@ export function extractTurnDetailsMap(
       seenCalls: Set<string>;
     }
   >();
+  const runIdToTurnId = new Map<string, string>();
 
   const getEntry = (turnId: string) => {
     let entry = map.get(turnId);
@@ -87,29 +88,52 @@ export function extractTurnDetailsMap(
   };
 
   for (const event of events) {
-    if (event.type === "step.completed") {
-      const entry = getEntry(event.data.turnId);
-      entry.stepCount += 1;
-      entry.finishReason = event.data.finishReason;
-      if (event.data.usage) {
+    if (event.type === "model.requested") {
+      const turnId =
+        "turnId" in event.data.owner
+          ? event.data.owner.turnId
+          : event.scope?.turnId;
+      if (turnId) {
+        runIdToTurnId.set(event.data.runId, turnId);
+      }
+    } else if (event.type === "model.settled") {
+      const turnId =
+        event.scope?.turnId ?? runIdToTurnId.get(event.data.runId);
+      if (turnId) {
+        const entry = getEntry(turnId);
+        entry.stepCount += 1;
+        if (event.data.finishReason) {
+          entry.finishReason = event.data.finishReason;
+        }
+      }
+    } else if (event.type === "call.requested") {
+      const owner = event.data.owner;
+      const turnId =
+        event.scope?.turnId ??
+        ("turnId" in owner
+          ? owner.turnId
+          : "runId" in owner
+            ? runIdToTurnId.get(owner.runId)
+            : undefined);
+      if (turnId) {
+        const entry = getEntry(turnId);
+        const callId = event.data.callId;
+        if (callId && !entry.seenCalls.has(callId)) {
+          entry.seenCalls.add(callId);
+          entry.toolCount += 1;
+        }
+      }
+    } else if (event.type === "usage.recorded") {
+      const owner = event.data.owner;
+      const turnId =
+        event.scope?.turnId ??
+        (owner && "runId" in owner ? runIdToTurnId.get(owner.runId) : undefined);
+      if (turnId && event.data.usage) {
+        const entry = getEntry(turnId);
         entry.inputTokens += event.data.usage.inputTokens ?? 0;
         entry.outputTokens += event.data.usage.outputTokens ?? 0;
         entry.cacheReadTokens += event.data.usage.cacheReadTokens ?? 0;
         entry.costUsd += event.data.usage.costUsd ?? 0;
-      }
-    } else if (event.type === "actions.requested") {
-      const entry = getEntry(event.data.turnId);
-      if (Array.isArray(event.data.actions)) {
-        for (const action of event.data.actions) {
-          const callId =
-            action && typeof action === "object" && "callId" in action
-              ? String(action.callId)
-              : "";
-          if (callId && !entry.seenCalls.has(callId)) {
-            entry.seenCalls.add(callId);
-            entry.toolCount += 1;
-          }
-        }
       }
     }
   }

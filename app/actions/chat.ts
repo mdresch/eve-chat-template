@@ -1,6 +1,6 @@
 "use server";
 
-import type { SessionState } from "eve/client";
+import type { ClientSessionState } from "eve/client";
 import {
   clearChatPendingMessage,
   createChat,
@@ -93,7 +93,7 @@ export async function clearChatPendingMessageAction(chatId: string) {
 
 export async function saveChatSessionStateAction(input: {
   readonly chatId: string;
-  readonly session: SessionState;
+  readonly session: ClientSessionState;
 }) {
   const viewer = await requireViewer();
 

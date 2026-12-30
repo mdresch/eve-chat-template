@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import type { HandleMessageStreamEvent } from "eve/client";
+import type { SessionStreamEvent } from "eve/client";
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -27,7 +27,7 @@ export function TaskProgressIndicator({
   plannedSteps,
 }: {
   readonly awaitingNextTurn?: boolean;
-  readonly events: readonly HandleMessageStreamEvent[];
+  readonly events: readonly SessionStreamEvent[];
   readonly containerName?: string | null;
   readonly isStreaming?: boolean;
   readonly plannedSteps?: readonly PlannedStepInput[];

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import type { HandleMessageStreamEvent, SessionState } from "eve/client";
+import type { ClientSessionState, SessionStreamEvent } from "eve/client";
 import { saveChatSnapshot } from "@/lib/db/queries";
 import { getServerViewer } from "@/lib/session";
 
@@ -20,8 +20,8 @@ export async function POST(
 
   const { id: chatId } = await params;
   const body = (await request.json().catch(() => null)) as {
-    readonly events?: readonly HandleMessageStreamEvent[];
-    readonly session?: SessionState;
+    readonly events?: readonly SessionStreamEvent[];
+    readonly session?: ClientSessionState;
   } | null;
 
   if (!body?.session) {

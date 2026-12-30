@@ -1,10 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, gte, lt, or, sql } from "drizzle-orm";
-import type { HandleMessageStreamEvent, SessionState } from "eve/client";
+import type { ClientSessionState, SessionStreamEvent } from "eve/client";
 import {
-  extractContinuationTokenFromEvents,
-  extractSessionIdFromEvents,
   isChatTurnSettledEvent,
+  isV27SessionStreamEvent,
 } from "@/lib/chat/events";
 import type { ActiveChat, ChatListItem, ChatListPage, ChatStatus } from "@/lib/chat/types";
 import { createFallbackTitle, DEFAULT_CHAT_TITLE } from "@/lib/chat/title";
@@ -20,10 +19,15 @@ import { db } from "@/lib/db/client";
 
 const CHAT_HISTORY_PAGE_SIZE = 20;
 const STALE_PENDING_MESSAGE_SECONDS = 180;
-// Only these last-event types mean the chat is genuinely idle. Anything else —
-// including a normal-looking event like "actions.requested" or "message.appended"
-// sitting as the LAST recorded event — means a turn started and never settled.
+// Only these last-event types mean the chat is genuinely idle. Includes both
+// eve v27 terminal events and pre-v27 legacy types so archived sidebar chats
+// continue to display as "ready".
 const SETTLED_READY_EVENT_TYPES = new Set([
+  "delivery.settled",
+  "interaction.opened",
+  "session.ended",
+  "turn.paused",
+  "turn.settled",
   "authorization.required",
   "session.completed",
   "session.waiting",
@@ -217,6 +221,23 @@ export async function getChatForUser(chatId: string, userId: string): Promise<Ac
     .where(eq(chatEvent.chatId, chatId))
     .orderBy(asc(chatEvent.eventIndex));
 
+  // Option B clean slate for pre-v27 (eve 0.27.6) saved history: if any row
+  // lacks v27 `meta.position`, return an empty event log and cleared session so
+  // SessionStore never crashes when an archived chat URL is opened.
+  const hasLegacyEvents =
+    events.length > 0 && !events.every((eventRow) => isV27SessionStreamEvent(eventRow.event));
+
+  if (hasLegacyEvents) {
+    return {
+      events: [],
+      id: row.id,
+      pendingUserMessage: null,
+      sandboxContainerName: row.sandboxContainerName,
+      session: undefined,
+      title: row.title,
+    };
+  }
+
   const eventValues = events.map((eventRow) => eventRow.event);
   const pendingMessageCreatedAt = row.pendingUserMessageCreatedAt;
   const hasCurrentTurnCompleted = Boolean(
@@ -228,18 +249,22 @@ export async function getChatForUser(chatId: string, userId: string): Promise<Ac
     ),
   );
 
-  let resolvedSession: SessionState | undefined = row.eveSession ?? undefined;
-  if (!resolvedSession?.sessionId && eventValues.length > 0) {
-    const extractedSessionId = extractSessionIdFromEvents(eventValues);
-    const extractedToken = extractContinuationTokenFromEvents(eventValues);
-    if (extractedSessionId) {
-      resolvedSession = {
-        sessionId: extractedSessionId,
-        continuationToken: extractedToken ?? resolvedSession?.continuationToken,
-        streamIndex: resolvedSession?.streamIndex ?? 0,
-      };
-    }
-  }
+  const rawSession = row.eveSession as
+    | (ClientSessionState & { continuationToken?: unknown })
+    | null;
+  const isValidSession =
+    rawSession !== null &&
+    typeof rawSession.sessionId === "string" &&
+    rawSession.sessionId.length > 0 &&
+    typeof rawSession.streamIndex === "number" &&
+    !(eventValues.length === 0 && "continuationToken" in rawSession);
+  const resolvedSession: ClientSessionState | undefined = isValidSession
+    ? {
+        sessionId: rawSession.sessionId,
+        streamIndex: rawSession.streamIndex,
+        ...(typeof rawSession.inbox === "string" ? { inbox: rawSession.inbox } : {}),
+      }
+    : undefined;
 
   return {
     events: eventValues,
@@ -321,8 +346,8 @@ export async function skipChatAuthorization({
   userId,
 }: {
   readonly chatId: string;
-  readonly events: readonly HandleMessageStreamEvent[];
-  readonly session: SessionState;
+  readonly events: readonly SessionStreamEvent[];
+  readonly session: ClientSessionState;
   readonly userId: string;
 }) {
   if (events.length === 0) {
@@ -439,7 +464,7 @@ export async function saveChatSessionState({
   userId,
 }: {
   readonly chatId: string;
-  readonly session: SessionState;
+  readonly session: ClientSessionState;
   readonly userId: string;
 }) {
   await db
@@ -460,7 +485,7 @@ export async function appendChatEvents({
 }: {
   readonly chatId: string;
   readonly events: readonly {
-    readonly event: HandleMessageStreamEvent;
+    readonly event: SessionStreamEvent;
     readonly eventIndex: number;
   }[];
   readonly userId: string;
@@ -502,8 +527,8 @@ export async function saveChatSnapshot({
   userId,
 }: {
   readonly chatId: string;
-  readonly events: readonly HandleMessageStreamEvent[];
-  readonly session: SessionState;
+  readonly events: readonly SessionStreamEvent[];
+  readonly session: ClientSessionState;
   readonly userId: string;
 }) {
   const [ownedChat] = await db

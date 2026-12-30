@@ -1,4 +1,4 @@
-import type { HandleMessageStreamEvent } from "eve/client";
+import type { SessionStreamEvent } from "eve/client";
 import type { Viewer } from "../chat/types.ts";
 
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -34,7 +34,7 @@ export type BuildTemplateContextInput = {
     readonly id?: string | null;
     readonly title?: string | null;
   } | null;
-  readonly events?: readonly HandleMessageStreamEvent[];
+  readonly events?: readonly SessionStreamEvent[];
   readonly enabledConnections?: readonly string[];
   readonly params?: Readonly<Record<string, unknown>>;
 };
@@ -87,6 +87,7 @@ export function buildTemplateContext(
   input: BuildTemplateContextInput = {},
 ): TemplateContext {
   const events = input.events ?? [];
+  const callNames = new Map<string, string>();
   let messageCount = 0;
   let lastAssistantText = "";
   let lastToolName = "";
@@ -94,31 +95,29 @@ export function buildTemplateContext(
   let toolSummary = "";
 
   for (const event of events) {
-    if (event.type === "message.received") {
+    if (event.type === "call.requested") {
+      if (event.data?.callId && event.data?.capability?.name) {
+        callNames.set(event.data.callId, event.data.capability.name);
+      }
+    } else if (event.type === "delivery.consumed") {
       messageCount += 1;
     } else if (
-      event.type === "message.completed" &&
-      typeof event.data?.message === "string" &&
-      event.data.message.trim().length > 0
+      event.type === "content.completed" &&
+      event.data?.kind === "text" &&
+      event.data?.phase === "reply" &&
+      typeof event.data?.value === "string" &&
+      event.data.value.trim().length > 0
     ) {
-      lastAssistantText = event.data.message;
+      lastAssistantText = event.data.value;
       messageCount += 1;
-    } else if (event.type === "action.result") {
-      const result = event.data?.result;
-      toolStatus = event.data?.status ?? (result?.isError ? "failed" : "completed");
-
-      if (result?.kind === "tool-result") {
-        lastToolName = result.toolName;
-      } else if (result?.kind === "subagent-result") {
-        lastToolName = result.subagentName;
-      } else if (result?.kind === "load-skill-result") {
-        lastToolName = result.name ?? "load_skill";
-      }
+    } else if (event.type === "call.settled") {
+      toolStatus = event.data?.outcome ?? "completed";
+      lastToolName = callNames.get(event.data?.callId) ?? "";
 
       if (event.data?.error?.message) {
         toolSummary = truncateSummary(event.data.error.message);
       } else {
-        toolSummary = summarizeUnknownOutput(result?.output);
+        toolSummary = summarizeUnknownOutput(event.data?.output);
       }
     }
   }

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import type { HandleMessageStreamEvent } from "eve/client";
+import type { SessionStreamEvent } from "eve/client";
 import { appendChatEvents } from "@/lib/db/queries";
 import { getServerViewer } from "@/lib/session";
 
@@ -11,7 +11,7 @@ import { getServerViewer } from "@/lib/session";
 const MAX_EVENTS_PER_REQUEST = 200;
 
 type ChatEventBatchEntry = {
-  readonly event: HandleMessageStreamEvent;
+  readonly event: SessionStreamEvent;
   readonly eventIndex: number;
 };
 

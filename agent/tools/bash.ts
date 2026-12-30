@@ -1,9 +1,23 @@
 import { defineTool } from "eve/tools";
-import { bash } from "eve/tools/defaults";
+import { bash, type BashToolOutput } from "eve/tools/bash";
 import { recordChatSandboxContainer } from "@/lib/db/queries";
 import { mxcExecCommand, resolveMxcConfig } from "@/lib/mxc/client";
 
 let hypervSuspendedUntil = 0;
+
+function readSandboxContainerId(sandbox: unknown): string | undefined {
+  if (!sandbox || typeof sandbox !== "object") {
+    return undefined;
+  }
+  const record = sandbox as Record<string, unknown>;
+  for (const key of ["id", "containerName", "containerId"]) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim().length > 0) {
+      return value;
+    }
+  }
+  return undefined;
+}
 
 // Wraps eve's framework-default `bash` tool (already auto-available once
 // agent/sandbox.ts exists) to respect the user's active sandbox runtime
@@ -50,10 +64,11 @@ export default defineTool({
           );
         } else {
           return {
+            status: "completed" as const,
             exitCode: mxcRes.exitCode,
             stdout: mxcRes.stdout,
             stderr: mxcRes.stderr,
-            sandbox: { containerName: mxcRes.sandboxId },
+            truncated: false,
           };
         }
       } catch (error) {
@@ -65,21 +80,42 @@ export default defineTool({
       }
     }
 
-    const result = (await bash.execute(input, ctx)) as Record<string, unknown>;
+    const rawResult = await bash.execute(input, ctx);
+    let result: BashToolOutput;
+    if (
+      rawResult &&
+      typeof rawResult === "object" &&
+      Symbol.asyncIterator in rawResult
+    ) {
+      let last: BashToolOutput | undefined;
+      for await (const chunk of rawResult) {
+        last = chunk;
+      }
+      result = last ?? {
+        status: "completed",
+        exitCode: 0,
+        stdout: "",
+        stderr: "",
+        truncated: false,
+      };
+    } else {
+      result = rawResult;
+    }
 
     if (process.env.VERCEL || sandboxPref.activeSandbox === "vercel-sandbox") {
       return result;
     }
 
-    const sandbox = await ctx.getSandbox();
+    const containerName = readSandboxContainerId(await ctx.getSandbox());
+    if (containerName) {
+      void recordChatSandboxContainer({
+        containerName,
+        sessionId: ctx.session.id,
+      }).catch((error) => {
+        console.warn("Failed to record sandbox container name", error);
+      });
+    }
 
-    void recordChatSandboxContainer({
-      containerName: sandbox.id,
-      sessionId: ctx.session.id,
-    }).catch((error) => {
-      console.warn("Failed to record sandbox container name", error);
-    });
-
-    return { ...result, sandbox: { containerName: sandbox.id } };
+    return result;
   },
 });
