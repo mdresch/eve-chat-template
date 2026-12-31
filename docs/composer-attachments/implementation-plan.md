@@ -1,5 +1,11 @@
 # Unified Composer Attachments — Implementation Plan
 
+> [!NOTE]
+> **Superseded / incorporated by v2 roadmap:** This v1 draft has been integrated into [docs/universal-workspace/README.md](../universal-workspace/README.md) and [phase-1-composer-artifacts-and-ux-shell.md](../universal-workspace/phase-1-composer-artifacts-and-ux-shell.md). Key updates in v2:
+> - **Direct presigned uploads** replace `POST /api/library/import` for large files so uploads exceed Vercel's **4.5 MB** serverless body cap safely.
+> - **Phase 0 governance prerequisites** (`workspace` entity, provenance/lineage DAG, and `execution_audit_log`) land before Phase 1 attachment indexing and retrieval.
+> - Adds structure-aware PDF/XLSX/PPTX/DOCX parsing, hybrid retrieval with chunk provenance metadata, `@`-mentions, truncation-safe chips, and inline claim citations.
+
 ## Goal
 
 Let users attach long project context, local files, and existing Library artifacts directly inside the `eve` chat composer—without pasting tens of thousands of characters into conversation history on every turn.
