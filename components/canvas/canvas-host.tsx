@@ -6,9 +6,11 @@ import {
   AlertTriangleIcon,
   Columns2Icon,
   CopyIcon,
+  DownloadIcon,
   EllipsisIcon,
   FolderInputIcon,
   FolderTreeIcon,
+  GitBranchIcon,
   GitCompareArrowsIcon,
   HistoryIcon,
   Maximize2Icon,
@@ -210,6 +212,97 @@ export function CanvasHost({
   const [publishNote, setPublishNote] = useState("");
   const [publishBusy, setPublishBusy] = useState(false);
   const [publishFeedback, setPublishFeedback] = useState<string | null>(null);
+  const [lineageOpen, setLineageOpen] = useState(false);
+  const [lineageData, setLineageData] = useState<{
+    readonly upstream: readonly { artifactId: string; relationType: string; depth: number }[];
+    readonly downstream: readonly { artifactId: string; relationType: string; depth: number }[];
+    readonly external: readonly { id: string; externalUrl: string | null; externalSystem: string | null }[];
+    readonly disputed: readonly { id: string; sourceArtifactId: string; targetArtifactId: string | null; note: string | null; validTo: string | null }[];
+  } | null>(null);
+  const [lineageLoading, setLineageLoading] = useState(false);
+  const [dismissedStaleIds, setDismissedStaleIds] = useState<Set<string>>(() => new Set());
+  const [disputeFeedback, setDisputeFeedback] = useState<string | null>(null);
+
+  const openLineageDialog = async () => {
+    if (!activeArtifact) return;
+    setLineageOpen(true);
+    setLineageLoading(true);
+    setDisputeFeedback(null);
+    try {
+      const res = await fetch(
+        `/api/artifacts/${encodeURIComponent(activeArtifact.id)}/lineage`,
+      );
+      if (!res.ok) return;
+      const data = (await res.json()) as { lineage?: typeof lineageData };
+      setLineageData(data.lineage ?? null);
+    } finally {
+      setLineageLoading(false);
+    }
+  };
+
+  const handleDismissStale = async () => {
+    if (!activeArtifact) return;
+    setDismissedStaleIds((prev) => new Set([...prev, activeArtifact.id]));
+    try {
+      await fetch(
+        `/api/artifacts/${encodeURIComponent(activeArtifact.id)}/lineage`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "dismiss_stale" }),
+        },
+      );
+    } catch {
+      // Best-effort UI clear.
+    }
+  };
+
+  const handleDownloadOpenLineage = async () => {
+    if (!activeArtifact) return;
+    const res = await fetch(
+      `/api/artifacts/${encodeURIComponent(activeArtifact.id)}/lineage?format=openlineage`,
+    );
+    if (!res.ok) return;
+    const data = await res.json();
+    const blob = new Blob([JSON.stringify(data.openlineage, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${activeArtifact.title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "artifact"}-openlineage.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleResolveDispute = async (
+    disputeEdgeId: string,
+    winnerArtifactId: string,
+  ) => {
+    if (!activeArtifact) return;
+    setDisputeFeedback(null);
+    const res = await fetch(
+      `/api/artifacts/${encodeURIComponent(activeArtifact.id)}/lineage`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "resolve_dispute",
+          disputeEdgeId,
+          winnerArtifactId,
+          rationale: `Human resolved dispute in CanvasHost favoring ${winnerArtifactId}.`,
+        }),
+      },
+    );
+    if (res.ok) {
+      setDisputeFeedback("Dispute resolved and audit receipt recorded.");
+      void openLineageDialog();
+    } else {
+      setDisputeFeedback("Failed to resolve dispute.");
+    }
+  };
 
   useEffect(() => {
     setTitleDraft(activeArtifact?.title ?? "");
@@ -652,6 +745,14 @@ export function CanvasHost({
                     ) : null}
                     <DropdownMenuItem
                       onSelect={() => {
+                        void openLineageDialog();
+                      }}
+                    >
+                      <GitBranchIcon className="size-3.5" />
+                      Lineage &amp; OpenLineage…
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onSelect={() => {
                         setPublishFeedback(null);
                         setPublishOpen(true);
                       }}
@@ -677,6 +778,59 @@ export function CanvasHost({
               artifact={activeArtifact}
               onRestoreVersion={onRestoreVersion}
             />
+
+            {activeArtifact.isStale && !dismissedStaleIds.has(activeArtifact.id) ? (
+              <div className="canvas-no-print flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/35 bg-amber-500/10 px-3 py-1.5 text-xs">
+                <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                  <AlertTriangleIcon className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <span className="truncate text-foreground">
+                    Upstream changed — this artifact head is stale (historical versions preserved).
+                    {activeArtifact.staleReason?.changedUpstream?.length
+                      ? ` Changed: ${activeArtifact.staleReason.changedUpstream
+                          .map((u) => u.title || u.artifactId)
+                          .join(", ")}.`
+                      : ""}
+                  </span>
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  <Button
+                    className="h-6 text-[11px]"
+                    onClick={() => void openLineageDialog()}
+                    size="xs"
+                    type="button"
+                    variant="outline"
+                  >
+                    <GitBranchIcon className="size-3" />
+                    Review lineage
+                  </Button>
+                  {onAskEve ? (
+                    <Button
+                      className="h-6 text-[11px]"
+                      onClick={() =>
+                        onAskEve(
+                          `Upstream dependencies changed for "${activeArtifact.title}". Review the changes and draft a new updated version without overwriting prior versions.`,
+                        )
+                      }
+                      size="xs"
+                      type="button"
+                      variant="secondary"
+                    >
+                      <SparklesIcon className="size-3" />
+                      Regenerate draft
+                    </Button>
+                  ) : null}
+                  <Button
+                    className="h-6 text-[11px]"
+                    onClick={() => void handleDismissStale()}
+                    size="xs"
+                    type="button"
+                    variant="ghost"
+                  >
+                    Mark reviewed
+                  </Button>
+                </div>
+              </div>
+            ) : null}
 
             <EditorComponent
               activeVersion={activeVersion}
@@ -870,6 +1024,157 @@ export function CanvasHost({
           previousVersion={compareVersions.previous}
         />
       ) : null}
+
+      {/* Lineage, Disputes & OpenLineage Dialog */}
+      <Dialog onOpenChange={setLineageOpen} open={lineageOpen}>
+        <DialogContent className="max-h-[82vh] overflow-y-auto sm:max-w-xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <GitBranchIcon className="size-4 text-muted-foreground" />
+              Lineage &amp; Disputes — {activeArtifact?.title ?? "Artifact"}
+            </DialogTitle>
+            <DialogDescription>
+              Inspect upstream dependencies, downstream dependents, external publishes, and disputed facts.
+            </DialogDescription>
+          </DialogHeader>
+          {lineageLoading ? (
+            <p className="py-6 text-center text-xs text-muted-foreground">
+              Loading lineage graph…
+            </p>
+          ) : lineageData ? (
+            <div className="space-y-4 text-xs">
+              <div className="flex justify-end">
+                <Button
+                  onClick={() => void handleDownloadOpenLineage()}
+                  size="xs"
+                  type="button"
+                  variant="outline"
+                >
+                  <DownloadIcon className="size-3" />
+                  Export OpenLineage JSON
+                </Button>
+              </div>
+              {disputeFeedback ? (
+                <p className="rounded border border-border bg-muted/40 px-2.5 py-1.5 text-[11px]">
+                  {disputeFeedback}
+                </p>
+              ) : null}
+              <div className="space-y-1">
+                <div className="font-medium text-foreground">
+                  Upstream ({lineageData.upstream.length})
+                </div>
+                {lineageData.upstream.length === 0 ? (
+                  <p className="text-muted-foreground">No upstream dependencies.</p>
+                ) : (
+                  lineageData.upstream.map((u, idx) => (
+                    <div
+                      className="flex items-center justify-between rounded border border-border/60 px-2.5 py-1.5 font-mono text-[11px]"
+                      key={`u-${idx}`}
+                    >
+                      <span>{u.artifactId}</span>
+                      <Badge className="text-[10px]" variant="outline">
+                        {u.relationType} (d{u.depth})
+                      </Badge>
+                    </div>
+                  ))
+                )}
+              </div>
+              <div className="space-y-1">
+                <div className="font-medium text-foreground">
+                  Downstream ({lineageData.downstream.length})
+                </div>
+                {lineageData.downstream.length === 0 ? (
+                  <p className="text-muted-foreground">No downstream dependents.</p>
+                ) : (
+                  lineageData.downstream.map((d, idx) => (
+                    <div
+                      className="flex items-center justify-between rounded border border-border/60 px-2.5 py-1.5 font-mono text-[11px]"
+                      key={`d-${idx}`}
+                    >
+                      <span>{d.artifactId}</span>
+                      <Badge className="text-[10px]" variant="outline">
+                        {d.relationType} (d{d.depth})
+                      </Badge>
+                    </div>
+                  ))
+                )}
+              </div>
+              {lineageData.external.length > 0 ? (
+                <div className="space-y-1">
+                  <div className="font-medium text-foreground">
+                    External publishes ({lineageData.external.length})
+                  </div>
+                  {lineageData.external.map((ext) => (
+                    <div
+                      className="flex items-center justify-between gap-2 rounded border border-border/60 px-2.5 py-1.5 text-[11px]"
+                      key={ext.id}
+                    >
+                      <Badge className="text-[10px]" variant="secondary">
+                        {ext.externalSystem ?? "external"}
+                      </Badge>
+                      <span className="truncate font-mono text-muted-foreground">
+                        {ext.externalUrl ?? "—"}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+              {lineageData.disputed.length > 0 ? (
+                <div className="space-y-1.5">
+                  <div className="font-medium text-foreground">
+                    Disputed facts ({lineageData.disputed.length})
+                  </div>
+                  {lineageData.disputed.map((disp) => (
+                    <div
+                      className="space-y-1.5 rounded border border-amber-500/40 bg-amber-500/10 p-2.5"
+                      key={disp.id}
+                    >
+                      <div className="font-mono text-[10px]">
+                        {disp.sourceArtifactId} vs. {disp.targetArtifactId ?? "?"}
+                      </div>
+                      {disp.note ? (
+                        <p className="text-[11px] text-muted-foreground">{disp.note}</p>
+                      ) : null}
+                      {disp.validTo ? (
+                        <Badge className="text-[10px]" variant="secondary">
+                          Resolved
+                        </Badge>
+                      ) : disp.targetArtifactId ? (
+                        <div className="flex flex-wrap gap-1.5">
+                          <Button
+                            onClick={() =>
+                              void handleResolveDispute(disp.id, disp.sourceArtifactId)
+                            }
+                            size="xs"
+                            type="button"
+                            variant="outline"
+                          >
+                            Keep source
+                          </Button>
+                          <Button
+                            onClick={() =>
+                              void handleResolveDispute(disp.id, disp.targetArtifactId!)
+                            }
+                            size="xs"
+                            type="button"
+                            variant="secondary"
+                          >
+                            Keep target
+                          </Button>
+                        </div>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            <p className="py-4 text-center text-xs text-muted-foreground">
+              No lineage data available.
+            </p>
+          )}
+        </DialogContent>
+      </Dialog>
 
       {/* One-way External Publish Confirmation Dialog */}
       <Dialog onOpenChange={setPublishOpen} open={publishOpen}>

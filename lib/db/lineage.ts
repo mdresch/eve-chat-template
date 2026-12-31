@@ -5,13 +5,25 @@ import {
   LINEAGE_NEIGHBORHOOD_MAX_DEPTH,
   LINEAGE_NEIGHBORHOOD_MAX_NODES,
   computeInputsHash,
+  toOpenLineageEvent,
   validateArtifactLinkInput,
   type ArtifactActorType,
   type ArtifactLineageEdgeDto,
   type ArtifactLineageRelationType,
   type LineageNeighborhood,
   type LineageTraversalNode,
+  type OpenLineageEvent,
 } from "@/lib/canvas/lineage";
+import {
+  buildDisputeResolutionReceipt,
+  computeDownstreamStaleness,
+  type ArtifactHeadSnapshot,
+  type DisputeResolutionReceipt,
+} from "@/lib/canvas/staleness";
+import {
+  appendExecutionAuditEvent,
+  isAuditSchemaMissingError,
+} from "@/lib/db/audit";
 import { db } from "@/lib/db/client";
 import {
   artifactLineageEdge,
@@ -429,4 +441,290 @@ export async function resolveUpstreamHashes(
 
   const inputsHash = computeInputsHash(resolved.map((r) => r.contentHash));
   return { inputsHash, resolved };
+}
+
+/**
+ * Recomputes downstream artifact-head staleness after an upstream artifact
+ * updates. Mutates ONLY `workspace_artifact.is_stale` and `stale_reason` on
+ * affected heads — historical `workspace_artifact_version` rows stay immutable.
+ */
+export async function propagateStalenessFromArtifact(
+  userId: string,
+  changedArtifactId: string,
+  meta?: {
+    readonly turnId?: string | null;
+    readonly actorType?: ArtifactActorType | null;
+  },
+): Promise<readonly string[]> {
+  try {
+    const edges = await db
+      .select({
+        sourceArtifactId: artifactLineageEdge.sourceArtifactId,
+        targetArtifactId: artifactLineageEdge.targetArtifactId,
+        relationType: artifactLineageEdge.relationType,
+      })
+      .from(artifactLineageEdge)
+      .where(eq(artifactLineageEdge.userId, userId));
+
+    if (edges.length === 0) return [];
+
+    const artifactIds = new Set<string>([changedArtifactId]);
+    for (const edge of edges) {
+      artifactIds.add(edge.sourceArtifactId);
+      if (edge.targetArtifactId) artifactIds.add(edge.targetArtifactId);
+    }
+
+    const artifacts = await db
+      .select({
+        id: workspaceArtifact.id,
+        title: workspaceArtifact.title,
+        activeVersionId: workspaceArtifact.activeVersionId,
+      })
+      .from(workspaceArtifact)
+      .where(
+        and(
+          eq(workspaceArtifact.userId, userId),
+          inArray(workspaceArtifact.id, [...artifactIds]),
+        ),
+      );
+
+    const activeVersionIds = artifacts
+      .map((a) => a.activeVersionId)
+      .filter((id): id is string => Boolean(id));
+
+    const versions =
+      activeVersionIds.length > 0
+        ? await db
+            .select({
+              id: workspaceArtifactVersion.id,
+              versionNumber: workspaceArtifactVersion.versionNumber,
+              contentHash: workspaceArtifactVersion.contentHash,
+              inputsHash: workspaceArtifactVersion.inputsHash,
+              sourceTurnId: workspaceArtifactVersion.sourceTurnId,
+              actorType: workspaceArtifactVersion.actorType,
+            })
+            .from(workspaceArtifactVersion)
+            .where(inArray(workspaceArtifactVersion.id, activeVersionIds))
+        : [];
+
+    const versionById = new Map(versions.map((v) => [v.id, v]));
+    const headsById = new Map<string, ArtifactHeadSnapshot>();
+    for (const art of artifacts) {
+      const ver = art.activeVersionId
+        ? versionById.get(art.activeVersionId)
+        : undefined;
+      headsById.set(art.id, {
+        artifactId: art.id,
+        title: art.title,
+        activeVersionId: art.activeVersionId ?? null,
+        versionNumber: ver?.versionNumber ?? null,
+        contentHash: ver?.contentHash ?? null,
+        storedInputsHash: ver?.inputsHash ?? null,
+        turnId:
+          art.id === changedArtifactId
+            ? (meta?.turnId ?? ver?.sourceTurnId ?? null)
+            : (ver?.sourceTurnId ?? null),
+        actorType:
+          art.id === changedArtifactId
+            ? (meta?.actorType ?? ver?.actorType ?? null)
+            : (ver?.actorType ?? null),
+      });
+    }
+
+    const updates = computeDownstreamStaleness({
+      changedArtifactId,
+      headsById,
+      edges,
+    });
+
+    const markedIds: string[] = [];
+    for (const upd of updates) {
+      await db
+        .update(workspaceArtifact)
+        .set({
+          isStale: true,
+          staleReason: upd.staleReason,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(workspaceArtifact.id, upd.artifactId),
+            eq(workspaceArtifact.userId, userId),
+          ),
+        );
+      markedIds.push(upd.artifactId);
+    }
+
+    return markedIds;
+  } catch (error) {
+    if (isLineageSchemaMissingError(error)) return [];
+    console.warn("Failed to propagate artifact staleness:", error);
+    return [];
+  }
+}
+
+export async function clearArtifactStaleness(
+  userId: string,
+  artifactId: string,
+): Promise<void> {
+  await db
+    .update(workspaceArtifact)
+    .set({
+      isStale: false,
+      staleReason: null,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(workspaceArtifact.id, artifactId),
+        eq(workspaceArtifact.userId, userId),
+      ),
+    );
+}
+
+export async function resolveArtifactDispute(
+  userId: string,
+  input: {
+    readonly disputeEdgeId: string;
+    readonly winnerArtifactId: string;
+    readonly rationale: string;
+  },
+): Promise<{
+  readonly edge: ArtifactLineageEdgeDto;
+  readonly receipt: DisputeResolutionReceipt;
+}> {
+  const [edge] = await db
+    .select()
+    .from(artifactLineageEdge)
+    .where(
+      and(
+        eq(artifactLineageEdge.id, input.disputeEdgeId),
+        eq(artifactLineageEdge.userId, userId),
+        eq(artifactLineageEdge.relationType, "disputes"),
+      ),
+    )
+    .limit(1);
+
+  if (!edge || !edge.targetArtifactId) {
+    throw new Error("Dispute edge not found.");
+  }
+
+  const receipt = buildDisputeResolutionReceipt({
+    disputeEdgeId: edge.id,
+    sourceArtifactId: edge.sourceArtifactId,
+    targetArtifactId: edge.targetArtifactId,
+    winnerArtifactId: input.winnerArtifactId,
+    resolvedBy: userId,
+    rationale: input.rationale,
+  });
+
+  const [updated] = await db
+    .update(artifactLineageEdge)
+    .set({
+      validTo: new Date(receipt.resolvedAt),
+      note: `Resolved: winner=${receipt.winnerArtifactId}. ${receipt.rationale}`.slice(
+        0,
+        500,
+      ),
+    })
+    .where(eq(artifactLineageEdge.id, edge.id))
+    .returning();
+
+  try {
+    await appendExecutionAuditEvent({
+      eventName: "lineage.dispute_resolved",
+      tenantId: userId,
+      workspaceId: edge.workspaceId ?? null,
+      actorType: "human",
+      actorId: userId,
+      policyId: "lineage-dispute-governance",
+      policyVersion: "1",
+      verdict: "allow",
+      riskClass: "workspace_write",
+      actionDigest: receipt.decisionDigest,
+      provider: "policy",
+      isolationClass: "trusted_internal",
+      toolOrCmd: "resolve_dispute",
+      target: edge.id,
+      affectedResources: [receipt],
+      status: "completed",
+      credentialRevoked: "confirmed",
+      sandboxDeleted: "confirmed",
+    });
+  } catch (error) {
+    if (!isAuditSchemaMissingError(error)) {
+      console.warn("Failed to record dispute resolution audit receipt:", error);
+    }
+  }
+
+  return { edge: toEdgeDto(updated), receipt };
+}
+
+export async function exportArtifactOpenLineageEvent(
+  userId: string,
+  artifactId: string,
+  versionId?: string | null,
+): Promise<OpenLineageEvent> {
+  const [artifact] = await db
+    .select()
+    .from(workspaceArtifact)
+    .where(
+      and(
+        eq(workspaceArtifact.id, artifactId),
+        eq(workspaceArtifact.userId, userId),
+      ),
+    )
+    .limit(1);
+
+  if (!artifact) {
+    throw new Error("Artifact not found.");
+  }
+
+  const targetVerId = versionId ?? artifact.activeVersionId;
+  const [ver] = targetVerId
+    ? await db
+        .select()
+        .from(workspaceArtifactVersion)
+        .where(eq(workspaceArtifactVersion.id, targetVerId))
+        .limit(1)
+    : [];
+
+  const upstreamEdges = await db
+    .select()
+    .from(artifactLineageEdge)
+    .where(
+      and(
+        eq(artifactLineageEdge.userId, userId),
+        eq(artifactLineageEdge.targetArtifactId, artifact.id),
+      ),
+    );
+
+  const upstreamArtifactIds = [
+    ...new Set(upstreamEdges.map((e) => e.sourceArtifactId)),
+  ];
+  const upstreamResolved =
+    upstreamArtifactIds.length > 0
+      ? await resolveUpstreamHashes(userId, upstreamArtifactIds)
+      : { resolved: [] };
+  const hashById = new Map(
+    upstreamResolved.resolved.map((r) => [r.artifactId, r.contentHash]),
+  );
+
+  return toOpenLineageEvent({
+    runId: ver?.runId ?? randomUUID(),
+    jobName: `artifact.${artifact.kind}`,
+    actorType: ver?.actorType ?? "human",
+    actorId: ver?.actorId ?? userId,
+    workspaceId: artifact.workspaceId ?? null,
+    outputArtifactId: artifact.id,
+    outputVersionNumber: ver?.versionNumber ?? 1,
+    outputContentHash: ver?.contentHash ?? "",
+    outputInputsHash: ver?.inputsHash ?? null,
+    upstreamInputs: upstreamEdges.map((e) => ({
+      artifactId: e.sourceArtifactId,
+      versionId: e.sourceVersionId ?? null,
+      contentHash: hashById.get(e.sourceArtifactId) ?? null,
+      relationType: e.relationType,
+    })),
+  });
 }

@@ -53,6 +53,8 @@ import {
   type WorkspaceJobKind,
 } from "@/lib/jobs/types";
 import type { GovernedMcpServerStatus } from "@/lib/mcp/gateway";
+import type { AgentEvalRunDto, SyncSubscriptionDto } from "@/lib/db/sync-evals";
+import { SYNC_EXTERNAL_SYSTEMS, type SyncExternalSystem } from "@/lib/sync/bidirectional";
 import { cn } from "@/lib/utils";
 
 const KNOWN_CONNECTIONS = [
@@ -69,22 +71,37 @@ const KNOWN_CONNECTIONS = [
 ] as const;
 
 export function JobsConsole({
+  initialBoardArtifacts = [],
+  initialEvalRuns = [],
   initialJobs,
   initialPublishes,
   initialServers,
+  initialSyncSubscriptions = [],
   migrationRequired = false,
   workspaces,
 }: {
+  readonly initialBoardArtifacts?: readonly { readonly id: string; readonly title: string }[];
+  readonly initialEvalRuns?: readonly AgentEvalRunDto[];
   readonly initialJobs: readonly WorkspaceJobDto[];
   readonly initialPublishes: readonly ExternalPublishRecordDto[];
   readonly initialServers: readonly GovernedMcpServerStatus[];
+  readonly initialSyncSubscriptions?: readonly SyncSubscriptionDto[];
   readonly migrationRequired?: boolean;
   readonly workspaces: readonly WorkspaceDto[];
 }) {
   const searchParams = useSearchParams();
-  const [tab, setTab] = useState<"jobs" | "gateway">("jobs");
+  const [tab, setTab] = useState<"jobs" | "gateway" | "sync">("jobs");
   const [jobs, setJobs] = useState<WorkspaceJobDto[]>([...initialJobs]);
   const [publishes] = useState<ExternalPublishRecordDto[]>([...initialPublishes]);
+  const [syncSubs, setSyncSubs] = useState<SyncSubscriptionDto[]>([
+    ...initialSyncSubscriptions,
+  ]);
+  const [evalRuns, setEvalRuns] = useState<AgentEvalRunDto[]>([...initialEvalRuns]);
+  const [syncBoardId, setSyncBoardId] = useState(initialBoardArtifacts[0]?.id ?? "");
+  const [syncSystem, setSyncSystem] = useState<SyncExternalSystem>("linear");
+  const [syncScope, setSyncScope] = useState("");
+  const [runningEval, setRunningEval] = useState(false);
+  const [evalRationale, setEvalRationale] = useState<string | null>(null);
   const [expandedTraces, setExpandedTraces] = useState<Record<string, ExecutionAuditRecordDto[]>>({});
   const [loadingTraceId, setLoadingTraceId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
@@ -285,6 +302,18 @@ export function JobsConsole({
             type="button"
           >
             MCP Gateway ({initialServers.length}) &amp; Publishes ({publishes.length})
+          </button>
+          <button
+            className={cn(
+              "cursor-pointer rounded-md px-3 py-1.5 text-xs font-medium transition-colors",
+              tab === "sync"
+                ? "bg-muted text-foreground"
+                : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",
+            )}
+            onClick={() => setTab("sync")}
+            type="button"
+          >
+            Sync ({syncSubs.length}) &amp; Evals ({evalRuns.length})
           </button>
         </div>
 
@@ -585,7 +614,7 @@ export function JobsConsole({
               })}
             </div>
           )
-        ) : (
+        ) : tab === "gateway" ? (
           <div className="space-y-6">
             <section className="space-y-2">
               <h2 className="flex items-center gap-1.5 text-sm font-medium text-foreground">
@@ -662,6 +691,252 @@ export function JobsConsole({
                       </Badge>
                     </div>
                   ))}
+                </div>
+              )}
+            </section>
+          </div>
+        ) : (
+          <div className="space-y-6">
+            <section className="space-y-3 rounded-lg border border-border bg-card p-4 text-xs">
+              <div>
+                <h2 className="text-sm font-medium text-foreground">
+                  Scoped Kanban Sync (board ↔ Linear / GitHub Issues)
+                </h2>
+                <p className="text-muted-foreground">
+                  Echo-filtered, watermark-reconciled bidirectional sync restricted strictly to board artifacts with explicit field ownership.
+                </p>
+              </div>
+              <div className="grid gap-2 sm:grid-cols-12">
+                <select
+                  aria-label="Board artifact"
+                  className="h-8 rounded-md border border-input bg-background px-2 text-xs sm:col-span-4"
+                  onChange={(e) => setSyncBoardId(e.target.value)}
+                  value={syncBoardId}
+                >
+                  {initialBoardArtifacts.length === 0 ? (
+                    <option value="">No board artifacts yet</option>
+                  ) : (
+                    initialBoardArtifacts.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.title}
+                      </option>
+                    ))
+                  )}
+                </select>
+                <select
+                  aria-label="External sync system"
+                  className="h-8 rounded-md border border-input bg-background px-2 text-xs sm:col-span-2"
+                  onChange={(e) => setSyncSystem(e.target.value as SyncExternalSystem)}
+                  value={syncSystem}
+                >
+                  {SYNC_EXTERNAL_SYSTEMS.map((sys) => (
+                    <option key={sys} value={sys}>
+                      {sys}
+                    </option>
+                  ))}
+                </select>
+                <Input
+                  className="h-8 text-xs sm:col-span-4"
+                  onChange={(e) => setSyncScope(e.target.value)}
+                  placeholder="Scope (e.g. team:ENG or org/repo)"
+                  value={syncScope}
+                />
+                <Button
+                  className="h-8 sm:col-span-2"
+                  disabled={!syncBoardId || !syncScope.trim()}
+                  onClick={() => {
+                    void (async () => {
+                      const res = await fetch("/api/sync", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                          artifactId: syncBoardId,
+                          externalSystem: syncSystem,
+                          externalScope: syncScope.trim(),
+                        }),
+                      });
+                      const data = await res.json();
+                      if (!res.ok) {
+                        setErrorMsg(data.error ?? "Failed to create sync subscription.");
+                        return;
+                      }
+                      setSyncSubs((prev) => [data.subscription, ...prev]);
+                      setSyncScope("");
+                      flash("Created sync subscription.");
+                    })();
+                  }}
+                  size="xs"
+                  type="button"
+                >
+                  <PlusIcon className="size-3" />
+                  Add
+                </Button>
+              </div>
+              {syncSubs.length === 0 ? (
+                <p className="text-muted-foreground">No active sync subscriptions.</p>
+              ) : (
+                <div className="divide-y divide-border/60 rounded-md border border-border/70">
+                  {syncSubs.map((sub) => (
+                    <div
+                      className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+                      key={sub.id}
+                    >
+                      <div className="space-y-0.5">
+                        <div className="flex items-center gap-1.5">
+                          <Badge className="text-[10px] uppercase" variant="secondary">
+                            {sub.externalSystem}
+                          </Badge>
+                          <span className="font-mono">{sub.externalScope}</span>
+                          <Badge className="text-[10px]" variant="outline">
+                            {sub.enabled ? "active" : "paused"}
+                          </Badge>
+                        </div>
+                        <div className="font-mono text-[10px] text-muted-foreground">
+                          cursor: {sub.watermark?.cursorToken ?? "(none)"} · status:{" "}
+                          {sub.watermark?.lastStatus ?? "idle"}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <Button
+                          onClick={() => {
+                            void (async () => {
+                              const res = await fetch("/api/sync", {
+                                method: "PATCH",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({
+                                  action: "sync_now",
+                                  subscriptionId: sub.id,
+                                }),
+                              });
+                              if (res.ok) {
+                                flash("Delta watermark sync executed.");
+                              }
+                            })();
+                          }}
+                          size="xs"
+                          type="button"
+                          variant="outline"
+                        >
+                          Run delta sync
+                        </Button>
+                        <Button
+                          onClick={() => {
+                            void (async () => {
+                              const res = await fetch("/api/sync", {
+                                method: "PATCH",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({
+                                  action: "toggle",
+                                  subscriptionId: sub.id,
+                                  enabled: !sub.enabled,
+                                }),
+                              });
+                              if (res.ok) {
+                                const data = await res.json();
+                                setSyncSubs((prev) =>
+                                  prev.map((item) =>
+                                    item.id === sub.id ? data.subscription : item,
+                                  ),
+                                );
+                              }
+                            })();
+                          }}
+                          size="xs"
+                          type="button"
+                          variant="ghost"
+                        >
+                          {sub.enabled ? "Pause" : "Resume"}
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            <section className="space-y-3 rounded-lg border border-border bg-card p-4 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-medium text-foreground">
+                    Multi-Agent Evaluation Benchmarks
+                  </h2>
+                  <p className="text-muted-foreground">
+                    Compare single-agent baseline vs. context-boundary parallel subagents net of per-model cost multiplier.
+                  </p>
+                </div>
+                <Button
+                  disabled={runningEval}
+                  onClick={() => {
+                    void (async () => {
+                      setRunningEval(true);
+                      try {
+                        const res = await fetch("/api/evals", { method: "POST" });
+                        const data = await res.json();
+                        if (!res.ok) {
+                          setErrorMsg(data.error ?? "Eval failed.");
+                          return;
+                        }
+                        setEvalRuns((prev) => [...data.runs, ...prev]);
+                        setEvalRationale(data.graduation?.rationale ?? null);
+                        flash("Benchmark recorded.");
+                      } finally {
+                        setRunningEval(false);
+                      }
+                    })();
+                  }}
+                  size="sm"
+                  type="button"
+                >
+                  {runningEval ? "Running…" : "Run research benchmark"}
+                </Button>
+              </div>
+              {evalRationale ? (
+                <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[11px]">
+                  {evalRationale}
+                </div>
+              ) : null}
+              {evalRuns.length === 0 ? (
+                <p className="text-muted-foreground">No evaluation runs recorded yet.</p>
+              ) : (
+                <div className="overflow-x-auto rounded-md border border-border">
+                  <table className="w-full text-left font-mono text-[11px]">
+                    <thead className="border-b border-border bg-muted/40">
+                      <tr>
+                        <th className="px-2.5 py-1.5">Suite</th>
+                        <th className="px-2.5 py-1.5">Topology</th>
+                        <th className="px-2.5 py-1.5 text-right">Quality</th>
+                        <th className="px-2.5 py-1.5 text-right">First-pass</th>
+                        <th className="px-2.5 py-1.5 text-right">Intervention</th>
+                        <th className="px-2.5 py-1.5 text-right">Cost</th>
+                        <th className="px-2.5 py-1.5">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {evalRuns.map((run) => (
+                        <tr className="border-b border-border/50 last:border-0" key={run.id}>
+                          <td className="px-2.5 py-1.5">{run.suiteName}</td>
+                          <td className="px-2.5 py-1.5">{run.topology}</td>
+                          <td className="px-2.5 py-1.5 text-right">
+                            {(run.qualityScore * 100).toFixed(1)}%
+                          </td>
+                          <td className="px-2.5 py-1.5 text-right">
+                            {(run.firstPassSuccessRate * 100).toFixed(1)}%
+                          </td>
+                          <td className="px-2.5 py-1.5 text-right">
+                            {(run.manualInterventionRate * 100).toFixed(1)}%
+                          </td>
+                          <td className="px-2.5 py-1.5 text-right">
+                            ${run.totalCostUsd.toFixed(4)}
+                          </td>
+                          <td className="px-2.5 py-1.5">
+                            <Badge variant={run.graduated ? "secondary" : "outline"}>
+                              {run.graduated ? "Graduated" : "Baseline"}
+                            </Badge>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               )}
             </section>

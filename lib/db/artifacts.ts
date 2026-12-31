@@ -4,6 +4,7 @@ import {
   computeContentHash,
   type ArtifactActorType,
 } from "@/lib/canvas/lineage";
+import { propagateStalenessFromArtifact } from "@/lib/db/lineage";
 import {
   isValidArtifactContent,
   type WorkspaceArtifactAuthor,
@@ -551,10 +552,20 @@ export async function checkpointArtifactVersion(
     .set({
       ...(input.title?.trim() ? { title: input.title.trim() } : {}),
       activeVersionId: newVersionId,
+      isStale: false,
+      staleReason: null,
       updatedAt: new Date(),
     })
     .where(eq(workspaceArtifact.id, artifact.id))
     .returning();
+
+  // Propagate head-level staleness downstream without touching historical versions.
+  await propagateStalenessFromArtifact(userId, artifact.id, {
+    turnId: input.provenance?.sourceTurnId ?? null,
+    actorType:
+      input.provenance?.actorType ??
+      (input.author === "eve" ? "agent" : "human"),
+  });
 
   const versions = await db
     .select()

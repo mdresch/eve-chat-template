@@ -27,6 +27,13 @@ import type {
 import type { ChunkProvenanceMetadata } from "../attachments/chunking";
 import type { AttachmentParseStatus } from "../chat/attachments";
 import type {
+  EvalTopology,
+} from "../evals/benchmark";
+import type {
+  FieldOwnershipPolicy,
+  SyncExternalSystem,
+} from "../sync/bidirectional";
+import type {
   JobCheckpointStep,
   JobFailureClass,
   JobPendingApproval,
@@ -943,6 +950,131 @@ export const workspaceExternalPublish = pgTable(
   ],
 );
 
+export const syncSubscription = pgTable(
+  "sync_subscription",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    workspaceId: text("workspace_id").references(() => workspace.id, {
+      onDelete: "set null",
+    }),
+    artifactId: text("artifact_id")
+      .notNull()
+      .references(() => workspaceArtifact.id, { onDelete: "cascade" }),
+    externalSystem: text("external_system").$type<SyncExternalSystem>().notNull(),
+    externalScope: text("external_scope").notNull(),
+    fieldOwnership: jsonb("field_ownership")
+      .$type<FieldOwnershipPolicy>()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+    enabled: boolean("enabled").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index("idx_sync_subscription_user_artifact").on(
+      table.userId,
+      table.artifactId,
+    ),
+  ],
+);
+
+export const syncWatermark = pgTable("sync_watermark", {
+  subscriptionId: text("subscription_id")
+    .primaryKey()
+    .references(() => syncSubscription.id, { onDelete: "cascade" }),
+  cursorToken: text("cursor_token"),
+  lastSyncedAt: timestamp("last_synced_at", { withTimezone: true }),
+  lastStatus: text("last_status").notNull().default("idle"),
+  lastError: text("last_error"),
+});
+
+export const syncEventDedupe = pgTable(
+  "sync_event_dedupe",
+  {
+    eventId: text("event_id").primaryKey(),
+    subscriptionId: text("subscription_id")
+      .notNull()
+      .references(() => syncSubscription.id, { onDelete: "cascade" }),
+    payloadHash: text("payload_hash").notNull(),
+    correlationId: text("correlation_id"),
+    origin: text("origin").$type<"local" | "external">().notNull(),
+    processedAt: timestamp("processed_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index("idx_sync_dedupe_sub_processed").on(
+      table.subscriptionId,
+      table.processedAt,
+    ),
+    index("idx_sync_dedupe_sub_corr").on(
+      table.subscriptionId,
+      table.correlationId,
+    ),
+  ],
+);
+
+export const agentEvalRun = pgTable(
+  "agent_eval_run",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    workspaceId: text("workspace_id").references(() => workspace.id, {
+      onDelete: "set null",
+    }),
+    suiteName: text("suite_name").notNull(),
+    topology: text("topology").$type<EvalTopology>().notNull(),
+    modelBreakdown: jsonb("model_breakdown")
+      .$type<Record<string, unknown>>()
+      .notNull(),
+    qualityScore: numeric("quality_score", {
+      precision: 6,
+      scale: 4,
+    }).notNull(),
+    firstPassSuccessRate: numeric("first_pass_success_rate", {
+      precision: 6,
+      scale: 4,
+    })
+      .notNull()
+      .default("0"),
+    manualInterventionRate: numeric("manual_intervention_rate", {
+      precision: 6,
+      scale: 4,
+    })
+      .notNull()
+      .default("0"),
+    totalCostUsd: numeric("total_cost_usd", {
+      precision: 12,
+      scale: 6,
+    }).notNull(),
+    durationMs: integer("duration_ms").notNull(),
+    graduated: boolean("graduated").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index("idx_agent_eval_run_user_suite").on(
+      table.userId,
+      table.suiteName,
+      table.createdAt,
+    ),
+  ],
+);
+
+export type SyncSubscription = typeof syncSubscription.$inferSelect;
+export type SyncWatermark = typeof syncWatermark.$inferSelect;
+export type SyncEventDedupe = typeof syncEventDedupe.$inferSelect;
+export type AgentEvalRun = typeof agentEvalRun.$inferSelect;
 export type WorkspaceJob = typeof workspaceJob.$inferSelect;
 export type WorkspaceExternalPublish = typeof workspaceExternalPublish.$inferSelect;
 export type WorkspaceAttachment = typeof workspaceAttachment.$inferSelect;
