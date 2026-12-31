@@ -567,6 +567,25 @@ export async function checkpointArtifactVersion(
       (input.author === "eve" ? "agent" : "human"),
   });
 
+  // Mark dependent assessment_run_status rows stale without mutating immutable assessment_run rows.
+  try {
+    const {
+      isAssessmentSchemaMissingError,
+      markAssessmentsStaleForArtifact,
+    } = await import("@/lib/db/assessments");
+    await markAssessmentsStaleForArtifact(
+      userId,
+      artifact.id,
+      `Artifact "${artifact.title}" updated to v${(latest?.versionNumber ?? 0) + 1}.`,
+    ).catch((err) => {
+      if (!isAssessmentSchemaMissingError(err)) {
+        console.warn("Failed to mark dependent assessments stale:", err);
+      }
+    });
+  } catch (err) {
+    console.warn("Skipped assessment staleness hook:", err);
+  }
+
   const versions = await db
     .select()
     .from(workspaceArtifactVersion)
