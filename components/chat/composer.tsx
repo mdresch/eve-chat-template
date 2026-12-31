@@ -24,7 +24,11 @@ import {
 } from "@/components/chat/template-picker";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { getChatMessageLength, MAX_CHAT_MESSAGE_CHARS } from "@/lib/chat/limits";
+import {
+  CHAT_MESSAGE_COUNTER_THRESHOLD_RATIO,
+  getChatMessageLength,
+  MAX_CHAT_MESSAGE_CHARS,
+} from "@/lib/chat/limits";
 import type { TemplateExecutionMetadata } from "@/lib/templates/execution";
 import type { ChatTemplateWithVersionsDto } from "@/lib/templates/types";
 import { cn } from "@/lib/utils";
@@ -87,7 +91,10 @@ export function ChatComposer({
   const [pickerSearch, setPickerSearch] = useState("");
   const textareaDisabled = disabled || isPreparing;
   const trimmedValue = value.trim();
-  const isOverMaxLength = getChatMessageLength(trimmedValue) > maxLength;
+  const charCount = getChatMessageLength(trimmedValue);
+  const isOverMaxLength = charCount > maxLength;
+  const showCharCounter =
+    charCount >= Math.floor(maxLength * CHAT_MESSAGE_COUNTER_THRESHOLD_RATIO);
   const effectivePlaceholder = isBusy ? "Queue a prompt while eve is replying..." : placeholder;
 
   useImperativeHandle(
@@ -260,11 +267,10 @@ export function ChatComposer({
       </label>
       <textarea
         autoFocus={autoFocus}
-        className="max-h-32 min-h-12 w-full resize-none bg-transparent px-3 pt-3 pb-1 text-base leading-6 outline-none placeholder:text-muted-foreground/45 disabled:cursor-not-allowed disabled:opacity-60 sm:px-4 md:text-[15px] dark:placeholder:text-muted-foreground/60"
+        className="max-h-56 min-h-12 w-full resize-none bg-transparent px-3 pt-3 pb-1 text-base leading-6 outline-none placeholder:text-muted-foreground/45 disabled:cursor-not-allowed disabled:opacity-60 sm:px-4 md:text-[15px] dark:placeholder:text-muted-foreground/60"
         data-chat-composer-input
         disabled={textareaDisabled}
         id={composerId}
-        maxLength={maxLength}
         onChange={(event) => handleValueChange(event.target.value)}
         onKeyDown={handleKeyDown}
         placeholder={effectivePlaceholder}
@@ -272,6 +278,14 @@ export function ChatComposer({
         rows={2}
         value={value}
       />
+      {isOverMaxLength ? (
+        <p
+          className="px-3 pb-1 text-xs font-medium text-destructive sm:px-4"
+          role="alert"
+        >
+          Messages must be {maxLength.toLocaleString()} characters or fewer.
+        </p>
+      ) : null}
       <div className="flex min-h-9 items-center justify-between gap-2 px-3 pt-1 pb-2 sm:gap-3 sm:px-4">
         <div className="-ml-2 flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
           {enableTemplates ? (
@@ -298,7 +312,19 @@ export function ChatComposer({
           ) : null}
           {footerStart ?? <span className="block h-8" />}
         </div>
-        <div className="flex shrink-0 items-center">
+        <div className="flex shrink-0 items-center gap-2">
+          {showCharCounter ? (
+            <span
+              className={cn(
+                "text-[11px] tabular-nums",
+                isOverMaxLength
+                  ? "font-medium text-destructive"
+                  : "text-amber-600 dark:text-amber-400",
+              )}
+            >
+              {charCount.toLocaleString()} / {maxLength.toLocaleString()}
+            </span>
+          ) : null}
           {isPreparing ? (
             <Button
               aria-label="Preparing chat"

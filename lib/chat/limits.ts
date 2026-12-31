@@ -1,4 +1,5 @@
-export const MAX_CHAT_MESSAGE_CHARS = 8000;
+export const MAX_CHAT_MESSAGE_CHARS = 100_000;
+export const CHAT_MESSAGE_COUNTER_THRESHOLD_RATIO = 0.8;
 
 export function getChatMessageLength(message: string) {
   return Array.from(message).length;
