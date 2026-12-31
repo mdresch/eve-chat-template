@@ -17,10 +17,12 @@ import {
   PlusIcon,
   RotateCcwIcon,
   SaveIcon,
+  SendIcon,
   SparklesIcon,
   Trash2Icon,
   XIcon,
 } from "lucide-react";
+import { publishArtifactSnapshotAction } from "@/app/actions/jobs";
 import {
   ArtifactDiffBar,
   ArtifactSemanticDiffDialog,
@@ -202,6 +204,12 @@ export function CanvasHost({
     readonly next: WorkspaceArtifactVersionDto;
   } | null>(null);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [publishOpen, setPublishOpen] = useState(false);
+  const [publishTarget, setPublishTarget] = useState("notion");
+  const [publishUrl, setPublishUrl] = useState("");
+  const [publishNote, setPublishNote] = useState("");
+  const [publishBusy, setPublishBusy] = useState(false);
+  const [publishFeedback, setPublishFeedback] = useState<string | null>(null);
 
   useEffect(() => {
     setTitleDraft(activeArtifact?.title ?? "");
@@ -642,6 +650,15 @@ export function CanvasHost({
                         Copy to Library path…
                       </DropdownMenuItem>
                     ) : null}
+                    <DropdownMenuItem
+                      onSelect={() => {
+                        setPublishFeedback(null);
+                        setPublishOpen(true);
+                      }}
+                    >
+                      <SendIcon className="size-3.5" />
+                      Publish snapshot…
+                    </DropdownMenuItem>
                     <DropdownMenuSeparator />
                     <DropdownMenuItem
                       onSelect={() => setDeleteConfirmOpen(true)}
@@ -853,6 +870,117 @@ export function CanvasHost({
           previousVersion={compareVersions.previous}
         />
       ) : null}
+
+      {/* One-way External Publish Confirmation Dialog */}
+      <Dialog onOpenChange={setPublishOpen} open={publishOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Publish snapshot</DialogTitle>
+            <DialogDescription>
+              One-way export of{" "}
+              <span className="font-medium text-foreground">
+                {activeArtifact?.title ?? "artifact"}
+              </span>{" "}
+              (v{activeVersion?.versionNumber ?? 1}). Records an idempotent{" "}
+              <span className="font-mono">published_to</span> lineage edge.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 text-xs">
+            <div className="space-y-1">
+              <label className="font-medium" htmlFor="pub-target">
+                Target system
+              </label>
+              <select
+                className="h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
+                id="pub-target"
+                onChange={(e) => setPublishTarget(e.target.value)}
+                value={publishTarget}
+              >
+                <option value="notion">Notion</option>
+                <option value="github">GitHub PR</option>
+                <option value="linear">Linear</option>
+                <option value="shortcut">Shortcut</option>
+                <option value="microsoft_365">SharePoint / OneDrive</option>
+              </select>
+            </div>
+            <div className="space-y-1">
+              <label className="font-medium" htmlFor="pub-url">
+                Destination URL (https://)
+              </label>
+              <Input
+                id="pub-url"
+                onChange={(e) => setPublishUrl(e.target.value)}
+                placeholder="https://www.notion.so/..."
+                value={publishUrl}
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="font-medium" htmlFor="pub-note">
+                Note (optional)
+              </label>
+              <Input
+                id="pub-note"
+                onChange={(e) => setPublishNote(e.target.value)}
+                placeholder="Approved Q1 snapshot"
+                value={publishNote}
+              />
+            </div>
+            {publishFeedback ? (
+              <p className="text-muted-foreground">{publishFeedback}</p>
+            ) : null}
+          </div>
+          <DialogFooter className="gap-2 sm:gap-2">
+            <Button
+              onClick={() => setPublishOpen(false)}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              Cancel
+            </Button>
+            <Button
+              disabled={publishBusy || !publishUrl.trim() || !activeArtifact}
+              onClick={() => {
+                if (!activeArtifact) return;
+                setPublishBusy(true);
+                setPublishFeedback(null);
+                void (async () => {
+                  try {
+                    const res = await publishArtifactSnapshotAction({
+                      artifactId: activeArtifact.id,
+                      versionId: activeVersion?.id ?? null,
+                      workspaceId: activeArtifact.workspaceId ?? null,
+                      targetSystem: publishTarget,
+                      externalUrl: publishUrl.trim(),
+                      note: publishNote.trim() || null,
+                    });
+                    setPublishFeedback(
+                      res.deduplicated
+                        ? "Already published with the same idempotency key (no duplicate created)."
+                        : "Snapshot published and linked in lineage.",
+                    );
+                    if (!res.deduplicated) {
+                      setPublishUrl("");
+                      setPublishNote("");
+                    }
+                  } catch (err) {
+                    setPublishFeedback(
+                      err instanceof Error ? err.message : "Publish failed.",
+                    );
+                  } finally {
+                    setPublishBusy(false);
+                  }
+                })();
+              }}
+              size="sm"
+              type="button"
+            >
+              <SendIcon className="size-3.5" />
+              {publishBusy ? "Publishing…" : "Confirm publish"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Consequential Action Confirmation Dialog for Delete */}
       <Dialog onOpenChange={setDeleteConfirmOpen} open={deleteConfirmOpen}>

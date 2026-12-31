@@ -3,6 +3,7 @@
 import {
   ArrowRightIcon,
   BriefcaseIcon,
+  CalendarClockIcon,
   CheckIcon,
   ChevronsUpDownIcon,
   ContainerIcon,
@@ -426,11 +427,13 @@ function SidebarNavLinksView({
   readonly pathname: string | null;
 }) {
   const workspacesActive = Boolean(pathname?.startsWith("/workspaces"));
+  const jobsActive = Boolean(pathname?.startsWith("/jobs"));
   const templatesActive = pathname === "/templates";
   const libraryActive = pathname === "/library";
   const newSessionActive =
     activeChatId === null &&
     !workspacesActive &&
+    !jobsActive &&
     pathname !== "/templates" &&
     pathname !== "/library" &&
     pathname !== "/settings";
@@ -461,6 +464,17 @@ function SidebarNavLinksView({
       >
         <BriefcaseIcon className="size-4" />
         Workspaces
+      </Link>
+      <Link
+        className={cn(
+          "flex h-8 items-center gap-2 rounded-md px-2 text-left text-sm transition-colors",
+          jobsActive ? activeRowClass : inactiveRowClass,
+        )}
+        href="/jobs"
+        onClick={() => onNavigate?.(null)}
+      >
+        <CalendarClockIcon className="size-4" />
+        Jobs
       </Link>
       <Link
         className={cn(

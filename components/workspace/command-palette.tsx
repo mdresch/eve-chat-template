@@ -375,9 +375,13 @@ export function GlobalCommandPalette({
 
         <CommandSeparator />
         <CommandGroup heading="Scheduled Jobs">
-          <CommandItem onSelect={() => run(() => router.push("/workspaces"))}>
+          <CommandItem onSelect={() => run(() => router.push("/jobs"))}>
             <CalendarClockIcon />
-            <span>Scheduled jobs &amp; background runs (Phase 2)</span>
+            <span>Open Jobs, Schedules &amp; MCP Gateway</span>
+          </CommandItem>
+          <CommandItem onSelect={() => run(() => router.push("/jobs?create=1"))}>
+            <PlusIcon />
+            <span>New governed job or schedule</span>
           </CommandItem>
         </CommandGroup>
       </CommandList>

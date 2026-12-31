@@ -85,6 +85,13 @@
       "when": 1798968000000,
       "tag": "0011_attachments_and_chunks",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1799054400000,
+      "tag": "0012_workspace_jobs_and_schedules",
+      "breakpoints": true
     }
   ]
 }

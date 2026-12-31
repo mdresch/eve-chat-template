@@ -5,6 +5,7 @@ import {
   index,
   integer,
   jsonb,
+  numeric,
   pgTable,
   primaryKey,
   text,
@@ -25,6 +26,15 @@ import type {
 } from "../canvas/lineage";
 import type { ChunkProvenanceMetadata } from "../attachments/chunking";
 import type { AttachmentParseStatus } from "../chat/attachments";
+import type {
+  JobCheckpointStep,
+  JobFailureClass,
+  JobPendingApproval,
+  JobRunContract,
+  JobTokenUsageByModel,
+  WorkspaceJobKind,
+  WorkspaceJobStatus,
+} from "../jobs/types";
 import type {
   WorkspaceChatVisibility,
   WorkspaceMemoryKind,
@@ -814,6 +824,127 @@ export const workspaceChunk = pgTable(
   ],
 );
 
+export const workspaceJob = pgTable(
+  "workspace_job",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    workspaceId: text("workspace_id").references(() => workspace.id, {
+      onDelete: "set null",
+    }),
+    chatId: text("chat_id").references(() => chat.id, { onDelete: "set null" }),
+    eveSessionId: text("eve_session_id"),
+    workflowRunId: text("workflow_run_id"),
+    kind: text("kind").$type<WorkspaceJobKind>().notNull(),
+    title: text("title").notNull(),
+    status: text("status")
+      .$type<WorkspaceJobStatus>()
+      .notNull()
+      .default("queued"),
+    runContract: jsonb("run_contract").$type<JobRunContract>().notNull(),
+    progressCurrent: integer("progress_current").notNull().default(0),
+    progressTotal: integer("progress_total").notNull().default(0),
+    failureClass: text("failure_class").$type<JobFailureClass | null>(),
+    idempotencyKey: text("idempotency_key"),
+    costUsdEstimated: numeric("cost_usd_estimated", {
+      precision: 12,
+      scale: 6,
+    })
+      .notNull()
+      .default("0"),
+    tokenUsage: jsonb("token_usage").$type<JobTokenUsageByModel | null>(),
+    pendingApproval: jsonb("pending_approval").$type<JobPendingApproval | null>(),
+    checkpoints: jsonb("checkpoints")
+      .$type<JobCheckpointStep[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    outputArtifactIds: jsonb("output_artifact_ids")
+      .$type<string[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    credentialRevoked: text("credential_revoked").$type<ContainmentState | null>(),
+    sandboxDeleted: text("sandbox_deleted").$type<ContainmentState | null>(),
+    cronExpression: text("cron_expression"),
+    nextRunAt: timestamp("next_run_at", { withTimezone: true }),
+    lastRunAt: timestamp("last_run_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index("idx_workspace_job_user_status_updated").on(
+      table.userId,
+      table.status,
+      table.updatedAt,
+    ),
+    index("idx_workspace_job_workspace_updated").on(
+      table.workspaceId,
+      table.updatedAt,
+    ),
+  ],
+);
+
+export const workspaceExternalPublish = pgTable(
+  "workspace_external_publish",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    workspaceId: text("workspace_id").references(() => workspace.id, {
+      onDelete: "set null",
+    }),
+    artifactId: text("artifact_id")
+      .notNull()
+      .references(() => workspaceArtifact.id, { onDelete: "cascade" }),
+    versionId: text("version_id").references(() => workspaceArtifactVersion.id, {
+      onDelete: "set null",
+    }),
+    jobId: text("job_id").references(() => workspaceJob.id, {
+      onDelete: "set null",
+    }),
+    targetSystem: text("target_system").notNull(),
+    idempotencyKey: text("idempotency_key").notNull(),
+    externalUrl: text("external_url"),
+    externalId: text("external_id"),
+    status: text("status")
+      .$type<"pending" | "published" | "failed">()
+      .notNull()
+      .default("pending"),
+    lineageEdgeId: text("lineage_edge_id").references(
+      () => artifactLineageEdge.id,
+      { onDelete: "set null" },
+    ),
+    openlineageEvent: jsonb("openlineage_event").$type<Record<
+      string,
+      unknown
+    > | null>(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("idx_workspace_publish_user_idempotency").on(
+      table.userId,
+      table.idempotencyKey,
+    ),
+    index("idx_workspace_publish_artifact").on(
+      table.artifactId,
+      table.createdAt,
+    ),
+  ],
+);
+
+export type WorkspaceJob = typeof workspaceJob.$inferSelect;
+export type WorkspaceExternalPublish = typeof workspaceExternalPublish.$inferSelect;
 export type WorkspaceAttachment = typeof workspaceAttachment.$inferSelect;
 export type WorkspaceChunk = typeof workspaceChunk.$inferSelect;
 export type ExecutionAuditLog = typeof executionAuditLog.$inferSelect;
