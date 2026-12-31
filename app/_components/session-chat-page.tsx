@@ -46,6 +46,18 @@ import { PromptQueueBadge } from "@/components/chat/prompt-queue-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
+  EVE_COMMAND_ACTION_EVENT,
+  type CommandActionDetail,
+} from "@/components/workspace/command-palette";
+import {
+  EMPTY_CANVAS_LAYOUT_STATE,
+  getCanvasLayoutStorageKey,
+  parseCanvasLayoutState,
+  reconcileCanvasLayoutState,
+  serializeCanvasLayoutState,
+  type CanvasSplitMode,
+} from "@/lib/canvas/layout-state";
+import {
   appendBrowserClipToDocument,
   buildBrowserClipMarkdown,
   buildDocumentFromSlidesContent,
@@ -115,17 +127,26 @@ function clampCanvasWidth(pct: number): number {
 
 function ArtifactQuerySync({
   onArtifactParam,
+  onSplitParam,
 }: {
   readonly onArtifactParam: (artifactId: string) => void;
+  readonly onSplitParam: (artifactId: string) => void;
 }) {
   const searchParams = useSearchParams();
   const artifactParam = searchParams.get("artifact")?.trim() ?? "";
+  const splitParam = searchParams.get("split")?.trim() ?? "";
 
   useEffect(() => {
     if (artifactParam) {
       onArtifactParam(artifactParam);
     }
   }, [artifactParam, onArtifactParam]);
+
+  useEffect(() => {
+    if (splitParam) {
+      onSplitParam(splitParam);
+    }
+  }, [onSplitParam, splitParam]);
 
   return null;
 }
@@ -138,6 +159,7 @@ export function SessionChatPage({
   readonly children: ReactNode;
 }) {
   const {
+    activeWorkspaceId,
     collapseDesktopSidebar,
     enabledConnections,
     setActiveChatId,
@@ -168,6 +190,10 @@ export function SessionChatPage({
   const [canvasOpen, setCanvasOpen] = useState(false);
   const [canvasExpanded, setCanvasExpanded] = useState(false);
   const [activeArtifactId, setActiveArtifactId] = useState<string | null>(null);
+  const [openTabIds, setOpenTabIds] = useState<string[]>([]);
+  const [secondaryArtifactId, setSecondaryArtifactId] = useState<string | null>(null);
+  const [splitMode, setSplitMode] = useState<CanvasSplitMode>("single");
+  const [compareTriggerNonce, setCompareTriggerNonce] = useState(0);
   const [mobilePane, setMobilePane] = useState<"chat" | "canvas">("chat");
   const [canvasWidthPct, setCanvasWidthPct] = useState(DEFAULT_CANVAS_WIDTH_PCT);
   const [canvasSaveState, setCanvasSaveState] = useState<CanvasSaveState>("idle");
@@ -175,7 +201,10 @@ export function SessionChatPage({
     CanvasSelectionContext | undefined
   >(undefined);
   const [deepLinkArtifactId, setDeepLinkArtifactId] = useState<string | null>(null);
+  const [deepLinkSplitId, setDeepLinkSplitId] = useState<string | null>(null);
   const handledDeepLinkRef = useRef<string | null>(null);
+  const handledSplitLinkRef = useRef<string | null>(null);
+  const layoutScopeId = activeWorkspaceId || chatId;
   const [libraryPickerOpen, setLibraryPickerOpen] = useState(false);
   const [copyMoveTarget, setCopyMoveTarget] = useState<{
     readonly artifact: {
@@ -236,13 +265,18 @@ export function SessionChatPage({
     setIsDispatchingQueue(false);
     setArtifacts([]);
     setActiveArtifactId(null);
+    setOpenTabIds([]);
+    setSecondaryArtifactId(null);
+    setSplitMode("single");
     setCanvasOpen(false);
     setCanvasExpanded(false);
     setMobilePane("chat");
     setCanvasSaveState("idle");
     setCanvasSelection(undefined);
     setDeepLinkArtifactId(null);
+    setDeepLinkSplitId(null);
     handledDeepLinkRef.current = null;
+    handledSplitLinkRef.current = null;
     pendingSaveRef.current = null;
     if (autosaveTimerRef.current) {
       clearTimeout(autosaveTimerRef.current);
@@ -1739,10 +1773,161 @@ export function SessionChatPage({
     </Button>
   );
 
+  // Restore persisted canvas layout per workspace/chat scope when artifacts load.
+  useEffect(() => {
+    if (artifacts.length === 0) return;
+    const availableIds = artifacts.map((a) => a.id);
+    let stored = EMPTY_CANVAS_LAYOUT_STATE;
+    try {
+      stored = parseCanvasLayoutState(
+        window.localStorage.getItem(getCanvasLayoutStorageKey(layoutScopeId)),
+      );
+    } catch {}
+    const next = reconcileCanvasLayoutState(
+      {
+        openTabIds:
+          openTabIds.length > 0 ? openTabIds : stored.openTabIds.length > 0 ? stored.openTabIds : availableIds,
+        primaryArtifactId: activeArtifactId ?? stored.primaryArtifactId,
+        secondaryArtifactId: secondaryArtifactId ?? stored.secondaryArtifactId,
+        splitMode: splitMode === "split-canvas" ? "split-canvas" : stored.splitMode,
+      },
+      availableIds,
+    );
+    if (next.openTabIds.join(",") !== openTabIds.join(",")) {
+      setOpenTabIds([...next.openTabIds]);
+    }
+    if (next.secondaryArtifactId !== secondaryArtifactId) {
+      setSecondaryArtifactId(next.secondaryArtifactId);
+    }
+    if (next.splitMode !== splitMode) {
+      setSplitMode(next.splitMode);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [artifacts.length, layoutScopeId]);
+
+  useEffect(() => {
+    if (artifacts.length === 0) return;
+    try {
+      window.localStorage.setItem(
+        getCanvasLayoutStorageKey(layoutScopeId),
+        serializeCanvasLayoutState({
+          openTabIds,
+          primaryArtifactId: activeArtifactId,
+          secondaryArtifactId,
+          splitMode,
+        }),
+      );
+    } catch {}
+  }, [activeArtifactId, artifacts.length, layoutScopeId, openTabIds, secondaryArtifactId, splitMode]);
+
+  useEffect(() => {
+    if (
+      !deepLinkSplitId ||
+      handledSplitLinkRef.current === deepLinkSplitId ||
+      artifacts.length < 2
+    ) {
+      return;
+    }
+    if (!artifacts.some((item) => item.id === deepLinkSplitId)) return;
+    handledSplitLinkRef.current = deepLinkSplitId;
+    setSecondaryArtifactId(deepLinkSplitId);
+    setSplitMode("split-canvas");
+    setOpenTabIds((prev) =>
+      prev.includes(deepLinkSplitId) ? prev : [...prev, deepLinkSplitId],
+    );
+  }, [artifacts, deepLinkSplitId]);
+
+  // Shallow URL-addressable active tab & split pane state (no server refetch).
+  useEffect(() => {
+    if (typeof window === "undefined" || isProvisionalChat) return;
+    const url = new URL(window.location.href);
+    if (canvasOpen && activeArtifactId) {
+      url.searchParams.set("artifact", activeArtifactId);
+    } else {
+      url.searchParams.delete("artifact");
+    }
+    if (canvasOpen && splitMode === "split-canvas" && secondaryArtifactId) {
+      url.searchParams.set("split", secondaryArtifactId);
+    } else {
+      url.searchParams.delete("split");
+    }
+    window.history.replaceState(null, "", url.toString());
+  }, [activeArtifactId, canvasOpen, isProvisionalChat, secondaryArtifactId, splitMode]);
+
+  // Global Cmd/Ctrl+K command palette actions for the active chat session.
+  useEffect(() => {
+    const onCommandAction = (event: Event) => {
+      const detail = (event as CustomEvent<CommandActionDetail>).detail;
+      if (!detail) return;
+      switch (detail.type) {
+        case "toggle-canvas":
+          handleToggleCanvas();
+          break;
+        case "split-canvas": {
+          const other = artifacts.find((a) => a.id !== activeArtifactId);
+          if (other) {
+            setCanvasOpen(true);
+            setSecondaryArtifactId(other.id);
+            setSplitMode("split-canvas");
+            setOpenTabIds((prev) =>
+              prev.includes(other.id) ? prev : [...prev, other.id],
+            );
+          }
+          break;
+        }
+        case "compare-versions":
+          setCanvasOpen(true);
+          setCompareTriggerNonce((n) => n + 1);
+          break;
+        case "open-artifact":
+          openCanvasPanel(detail.artifactId);
+          setOpenTabIds((prev) =>
+            prev.includes(detail.artifactId) ? prev : [...prev, detail.artifactId],
+          );
+          break;
+        case "create-artifact":
+          void handleCreateArtifact(detail.kind);
+          break;
+      }
+    };
+    window.addEventListener(EVE_COMMAND_ACTION_EVENT, onCommandAction);
+    return () => window.removeEventListener(EVE_COMMAND_ACTION_EVENT, onCommandAction);
+  });
+
+  const handleAttachArtifactToChat = useCallback(
+    (artifact: WorkspaceArtifactWithVersionsDto) => {
+      const fullPath =
+        artifact.folderPath && artifact.fileName
+          ? `${artifact.folderPath.replace(/\/+$/, "")}/${artifact.fileName}`
+          : undefined;
+      setAttachments((prev) => {
+        const key = `lib:${artifact.id}`;
+        if (prev.some((item) => item.id === key)) return prev;
+        return [
+          ...prev,
+          {
+            id: key,
+            source: "library",
+            artifactId: artifact.id,
+            title: artifact.title,
+            mimeType: "application/vnd.eve-artifact",
+            sizeBytes: 0,
+            parseStatus: "ready",
+            ...(fullPath ? { fullPath } : {}),
+          },
+        ];
+      });
+    },
+    [],
+  );
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <Suspense fallback={null}>
-        <ArtifactQuerySync onArtifactParam={setDeepLinkArtifactId} />
+        <ArtifactQuerySync
+          onArtifactParam={setDeepLinkArtifactId}
+          onSplitParam={setDeepLinkSplitId}
+        />
       </Suspense>
       {toastError ? (
         <ErrorToast
@@ -1860,6 +2045,7 @@ export function SessionChatPage({
                 enableTemplates={Boolean(
                   viewer && setupStatus.appReady && !isLoadingChat,
                 )}
+                enabledConnections={enabledConnectionList}
                 footerStart={<ComposerFooterControls setupStatus={setupStatus} />}
                 isBusy={
                   controllerStatus.isBusy || Boolean(controllerStatus.isFinalizing)
@@ -1872,6 +2058,7 @@ export function SessionChatPage({
                 placeholder="Ask anything..."
                 templateContext={templateContext}
                 value={draft}
+                workspaceId={activeWorkspaceId}
               />
             </div>
           </div>
@@ -1910,14 +2097,33 @@ export function SessionChatPage({
               <CanvasHost
                 activeArtifactId={activeArtifactId}
                 artifacts={artifacts}
+                compareTriggerNonce={compareTriggerNonce}
                 expanded={canvasExpanded}
                 onAskEve={handleAskEve}
+                onAttachToChat={handleAttachArtifactToChat}
                 onChangeContent={handleChangeArtifactContent}
                 onCheckpoint={handleCheckpointArtifact}
                 onClose={() => {
                   setCanvasOpen(false);
                   setCanvasExpanded(false);
                   setMobilePane("chat");
+                }}
+                onCloseSplit={() => {
+                  setSplitMode("single");
+                  setSecondaryArtifactId(null);
+                }}
+                onCloseTab={(id) => {
+                  setOpenTabIds((prev) => {
+                    const next = prev.filter((tabId) => tabId !== id);
+                    if (activeArtifactId === id) {
+                      setActiveArtifactId(next[0] ?? null);
+                    }
+                    if (secondaryArtifactId === id) {
+                      setSecondaryArtifactId(null);
+                      setSplitMode("single");
+                    }
+                    return next;
+                  });
                 }}
                 onCopyArtifactToLibrary={(art) => openCopyMoveDialog(art, "copy")}
                 onCreateArtifact={handleCreateArtifact}
@@ -1930,10 +2136,28 @@ export function SessionChatPage({
                 onSelectArtifact={(id) => {
                   setActiveArtifactId(id);
                   setCanvasSelection(undefined);
+                  setOpenTabIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+                }}
+                onSelectSecondaryArtifact={(id) => {
+                  setSecondaryArtifactId(id);
+                  setOpenTabIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
                 }}
                 onSelectionChange={setCanvasSelection}
+                onSplitRight={(targetId) => {
+                  const candidate =
+                    targetId ?? artifacts.find((a) => a.id !== activeArtifactId)?.id ?? null;
+                  if (!candidate) return;
+                  setSecondaryArtifactId(candidate);
+                  setSplitMode("split-canvas");
+                  setOpenTabIds((prev) =>
+                    prev.includes(candidate) ? prev : [...prev, candidate],
+                  );
+                }}
                 onToggleExpand={() => setCanvasExpanded((prev) => !prev)}
+                openTabIds={openTabIds}
                 saveState={canvasSaveState}
+                secondaryArtifactId={secondaryArtifactId}
+                splitMode={splitMode}
               />
             </div>
           </section>

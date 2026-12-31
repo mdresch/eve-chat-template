@@ -35,6 +35,7 @@ import {
   useChatShell,
   type EnabledConnections,
 } from "@/app/_components/chat-shell-context";
+import { ActivityStatusPill } from "@/components/chat/activity-status-pill";
 import {
   ChatConversation,
   ChatConversationContent,
@@ -79,6 +80,10 @@ import {
   buildAttachmentsClientContext,
   type ComposerAttachment,
 } from "@/lib/chat/attachments";
+import {
+  deriveSystemActivityState,
+  type SystemActivityState,
+} from "@/lib/chat/activity-state";
 import {
   buildTemplateClientContext,
   type TemplateExecutionMetadata,
@@ -1020,6 +1025,41 @@ export function AgentChatSession({
     (isStreamingReply || Boolean(pendingUserMessage));
   const awaitingNextTurn = !hasOpenTurn && showThinking;
   const thinkingPresence = useThinkingPresence(showThinking);
+  const activeToolNames = useMemo(() => {
+    const names: string[] = [];
+    const lastMsg = agent.messages[agent.messages.length - 1];
+    if (lastMsg && lastMsg.role === "assistant") {
+      for (const part of lastMsg.parts) {
+        if (
+          part.type === "tool" &&
+          part.state !== "completed" &&
+          part.state !== "failed"
+        ) {
+          names.push(part.name);
+        }
+      }
+    }
+    return names;
+  }, [agent.messages]);
+  const activityState = useMemo<SystemActivityState>(
+    () =>
+      deriveSystemActivityState({
+        isWaitingForInput: isWaitingForInput || isWaitingForAuthorization,
+        hasErrorRecovery: Boolean(toastError),
+        activeToolNames,
+        isBusy: isBusy || Boolean(pendingUserMessage),
+        isFinalizing: isFinalizingTurn,
+      }),
+    [
+      activeToolNames,
+      isBusy,
+      isFinalizingTurn,
+      isWaitingForAuthorization,
+      isWaitingForInput,
+      pendingUserMessage,
+      toastError,
+    ],
+  );
 
   useEffect(() => {
     onControllerChange(
@@ -1080,6 +1120,7 @@ export function AgentChatSession({
           {isChatRoute ? (
             <SessionHeader
               actions={headerActions}
+              activityState={activityState}
               containerName={sandboxContainerName}
               isRunning={isBusy}
             />
@@ -1117,6 +1158,7 @@ export function AgentChatSession({
                     <AgentMessage
                       canRespond={Boolean(viewer) && isSetupReady}
                       canRunAgain={canRunAgain}
+                      chatId={activeChatId ?? chatId ?? undefined}
                       followUpSuggestions={
                         showFollowUps ? activeTemplateMeta?.followUps : undefined
                       }
@@ -1336,14 +1378,16 @@ function ThinkingMessage({
 
 function SessionHeader({
   actions,
+  activityState = "finished",
   containerName,
   isRunning = false,
 }: {
   readonly actions?: ReactNode;
+  readonly activityState?: SystemActivityState;
   readonly containerName: string | null;
   readonly isRunning?: boolean;
 }) {
-  if (!containerName && !actions) {
+  if (!containerName && !actions && activityState === "finished") {
     return <div className="h-12 shrink-0" />;
   }
 
@@ -1353,6 +1397,9 @@ function SessionHeader({
 
   return (
     <div className="flex shrink-0 items-center justify-end gap-1.5 px-3 pt-14 pb-2 md:pt-8">
+      {activityState !== "finished" ? (
+        <ActivityStatusPill compact state={activityState} />
+      ) : null}
       {containerName ? (
         <SandboxTelemetryBadge
           containerName={containerName}

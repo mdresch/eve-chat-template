@@ -111,13 +111,15 @@ export default function DocumentEditor({
         placeholder: "Start writing, or ask eve to draft sections…",
       }),
     ],
-    content: markdownToDocumentHtml(docContent.markdown),
+    content: docContent.tiptapJson ?? markdownToDocumentHtml(docContent.markdown),
     onUpdate: ({ editor: instance }) => {
       const nextMarkdown = htmlToDocumentMarkdown(instance.getHTML());
       lastEmittedMarkdownRef.current = nextMarkdown;
       onChangeContent({
         kind: "document",
         markdown: nextMarkdown,
+        tiptapJson: instance.getJSON() as Record<string, unknown>,
+        schemaVersion: 2,
       });
     },
     onSelectionUpdate: ({ editor: instance }) => {
@@ -151,13 +153,16 @@ export default function DocumentEditor({
     if (versionChanged || externalMarkdownChanged) {
       lastVersionIdRef.current = activeVersion.id;
       lastEmittedMarkdownRef.current = docContent.markdown;
-      editor.commands.setContent(markdownToDocumentHtml(docContent.markdown), {
-        emitUpdate: false,
-      });
+      editor.commands.setContent(
+        docContent.tiptapJson ?? markdownToDocumentHtml(docContent.markdown),
+        {
+          emitUpdate: false,
+        },
+      );
       setSelectedText("");
       onSelectionChange?.(undefined);
     }
-  }, [activeVersion.id, docContent.markdown, editor, onSelectionChange]);
+  }, [activeVersion.id, docContent.markdown, docContent.tiptapJson, editor, onSelectionChange]);
 
   const headings = useMemo(
     () => extractDocumentHeadings(docContent.markdown),

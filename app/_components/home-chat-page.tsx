@@ -98,6 +98,7 @@ const ARTIFACT_KIND_LABELS: Readonly<Record<WorkspaceArtifactKind, string>> = {
 
 export function HomeChatPage() {
   const {
+    activeWorkspaceId,
     chats,
     enabledConnections,
     isLoadingChats,
@@ -786,6 +787,7 @@ export function HomeChatPage() {
             disabledReason={composerDisabledReason}
             enableAttachments={canUseTemplates}
             enableTemplates={canUseTemplates}
+            enabledConnections={enabledConnectionNames}
             footerStart={<ComposerFooterControls setupStatus={setupStatus} />}
             isBusy={IDLE_CONTROLLER_STATUS.isBusy}
             isPreparing={submitting}
@@ -798,6 +800,7 @@ export function HomeChatPage() {
             requestedTemplate={requestedTemplate}
             templateContext={templateContext}
             value={draft}
+            workspaceId={activeWorkspaceId}
           />
         </div>
         <TemplateFooterLinks />

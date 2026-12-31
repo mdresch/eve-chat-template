@@ -2,6 +2,7 @@
 
 import { createContext, useContext, type ReactNode } from "react";
 import type { ChatListItem, SetupStatus, Viewer } from "@/lib/chat/types";
+import type { WorkspaceDto } from "@/lib/chat/workspace-context";
 
 export type EnabledConnections = {
   readonly linear: boolean;
@@ -13,15 +14,19 @@ export type EnabledConnections = {
 
 type ChatShellContextValue = {
   readonly activeChatId: string | null;
+  readonly activeWorkspaceId: string | null;
   readonly chats: readonly ChatListItem[];
   readonly collapseDesktopSidebar: () => void;
   readonly desktopSidebarOpen: boolean;
   readonly enabledConnections: EnabledConnections;
   readonly isLoadingChats: boolean;
+  readonly openCommandPalette: () => void;
   readonly openSidebar: () => void;
+  readonly refreshWorkspaces: () => Promise<void>;
   readonly removeChat: (chatId: string) => void;
   readonly requestSignIn: (draft?: string) => void;
   readonly setActiveChatId: (chatId: string | null) => void;
+  readonly setActiveWorkspaceId: (workspaceId: string | null) => void;
   readonly setConnectionEnabled: (
     connection: keyof EnabledConnections,
     enabled: boolean,
@@ -35,6 +40,7 @@ type ChatShellContextValue = {
   ) => void;
   readonly updateChatTitle: (chatId: string, title: string) => void;
   readonly viewer: Viewer | null;
+  readonly workspaces: readonly WorkspaceDto[];
 };
 
 const ChatShellContext = createContext<ChatShellContextValue | null>(null);

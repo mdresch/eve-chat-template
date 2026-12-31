@@ -1,16 +1,19 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
-  CheckIcon,
+  AlertTriangleIcon,
+  Columns2Icon,
   CopyIcon,
+  EllipsisIcon,
   FolderInputIcon,
   FolderTreeIcon,
+  GitCompareArrowsIcon,
   HistoryIcon,
-  Loader2Icon,
   Maximize2Icon,
   Minimize2Icon,
+  PaperclipIcon,
   PlusIcon,
   RotateCcwIcon,
   SaveIcon,
@@ -18,18 +21,23 @@ import {
   Trash2Icon,
   XIcon,
 } from "lucide-react";
-import { ArtifactDiffBar } from "@/components/canvas/artifact-diff-bar";
+import {
+  ArtifactDiffBar,
+  ArtifactSemanticDiffDialog,
+} from "@/components/canvas/artifact-diff-bar";
 import {
   CANVAS_KIND_LIST,
   CANVAS_KIND_REGISTRY,
   type CanvasCrossArtifactAction,
 } from "@/components/canvas/registry";
+import { ActivityStatusPill } from "@/components/chat/activity-status-pill";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
@@ -37,11 +45,17 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import {
+  CANVAS_DRAG_MIME,
+  serializeCanvasDragPayload,
+  type CanvasSplitMode,
+} from "@/lib/canvas/layout-state";
 import type {
   CanvasSelectionContext,
   WorkspaceArtifactContent,
@@ -57,11 +71,15 @@ export type CanvasSaveState = "idle" | "saving" | "saved" | "error";
 export function CanvasHost({
   activeArtifactId,
   artifacts,
+  compareTriggerNonce,
   expanded,
   onAskEve,
+  onAttachToChat,
   onChangeContent,
   onCheckpoint,
   onClose,
+  onCloseSplit,
+  onCloseTab,
   onCopyArtifactToLibrary,
   onCreateArtifact,
   onCrossArtifactAction,
@@ -71,14 +89,21 @@ export function CanvasHost({
   onRenameArtifact,
   onRestoreVersion,
   onSelectArtifact,
+  onSelectSecondaryArtifact,
   onSelectionChange,
+  onSplitRight,
   onToggleExpand,
+  openTabIds,
   saveState,
+  secondaryArtifactId = null,
+  splitMode = "single",
 }: {
   readonly activeArtifactId: string | null;
   readonly artifacts: readonly WorkspaceArtifactWithVersionsDto[];
+  readonly compareTriggerNonce?: number;
   readonly expanded: boolean;
   readonly onAskEve?: (promptHint?: string) => void;
+  readonly onAttachToChat?: (artifact: WorkspaceArtifactWithVersionsDto) => void;
   readonly onChangeContent: (
     artifactId: string,
     nextContent: WorkspaceArtifactContent,
@@ -86,6 +111,8 @@ export function CanvasHost({
   ) => void;
   readonly onCheckpoint: (artifactId: string) => void | Promise<void>;
   readonly onClose: () => void;
+  readonly onCloseSplit?: () => void;
+  readonly onCloseTab?: (artifactId: string) => void;
   readonly onCopyArtifactToLibrary?: (artifact: WorkspaceArtifactWithVersionsDto) => void;
   readonly onCreateArtifact: (kind: WorkspaceArtifactKind) => void | Promise<void>;
   readonly onCrossArtifactAction?: (
@@ -97,24 +124,95 @@ export function CanvasHost({
   readonly onRenameArtifact: (artifactId: string, title: string) => void | Promise<void>;
   readonly onRestoreVersion: (artifactId: string, versionId: string) => void | Promise<void>;
   readonly onSelectArtifact: (artifactId: string) => void;
+  readonly onSelectSecondaryArtifact?: (artifactId: string) => void;
   readonly onSelectionChange?: (selection: CanvasSelectionContext | undefined) => void;
+  readonly onSplitRight?: (artifactId?: string) => void;
   readonly onToggleExpand: () => void;
+  readonly openTabIds?: readonly string[];
   readonly saveState: CanvasSaveState;
+  readonly secondaryArtifactId?: string | null;
+  readonly splitMode?: CanvasSplitMode;
 }) {
+  const visibleArtifacts = useMemo(() => {
+    if (!openTabIds || openTabIds.length === 0) return artifacts;
+    const byId = new Map(artifacts.map((a) => [a.id, a]));
+    const ordered: WorkspaceArtifactWithVersionsDto[] = [];
+    for (const id of openTabIds) {
+      const found = byId.get(id);
+      if (found) ordered.push(found);
+    }
+    if (ordered.length === 0) return artifacts;
+    return ordered;
+  }, [artifacts, openTabIds]);
+
+  const closedArtifacts = useMemo(() => {
+    if (!openTabIds || openTabIds.length === 0) return [];
+    const openSet = new Set(openTabIds);
+    return artifacts.filter((a) => !openSet.has(a.id));
+  }, [artifacts, openTabIds]);
+
   const activeArtifact =
-    artifacts.find((item) => item.id === activeArtifactId) ?? artifacts[0] ?? null;
+    visibleArtifacts.find((item) => item.id === activeArtifactId) ??
+    artifacts.find((item) => item.id === activeArtifactId) ??
+    visibleArtifacts[0] ??
+    artifacts[0] ??
+    null;
+
   const activeVersion: WorkspaceArtifactVersionDto | null = activeArtifact
     ? activeArtifact.versions.find((v) => v.id === activeArtifact.activeVersionId) ??
       activeArtifact.versions[0] ??
       null
     : null;
 
+  const previousVersion: WorkspaceArtifactVersionDto | null = useMemo(() => {
+    if (!activeArtifact || !activeVersion) return null;
+    const older = activeArtifact.versions.filter(
+      (v) => v.versionNumber < activeVersion.versionNumber,
+    );
+    if (older.length === 0) return null;
+    return older.reduce((best, cur) =>
+      cur.versionNumber > best.versionNumber ? cur : best,
+    );
+  }, [activeArtifact, activeVersion]);
+
+  const secondaryArtifact = useMemo(() => {
+    if (splitMode !== "split-canvas" || !activeArtifact) return null;
+    const candidate =
+      (secondaryArtifactId &&
+        secondaryArtifactId !== activeArtifact.id &&
+        artifacts.find((a) => a.id === secondaryArtifactId)) ||
+      visibleArtifacts.find((a) => a.id !== activeArtifact.id) ||
+      artifacts.find((a) => a.id !== activeArtifact.id) ||
+      null;
+    return candidate;
+  }, [activeArtifact, artifacts, secondaryArtifactId, splitMode, visibleArtifacts]);
+
+  const secondaryVersion: WorkspaceArtifactVersionDto | null = secondaryArtifact
+    ? secondaryArtifact.versions.find(
+        (v) => v.id === secondaryArtifact.activeVersionId,
+      ) ??
+      secondaryArtifact.versions[0] ??
+      null
+    : null;
+
   const [titleDraft, setTitleDraft] = useState(activeArtifact?.title ?? "");
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [compareVersions, setCompareVersions] = useState<{
+    readonly previous: WorkspaceArtifactVersionDto;
+    readonly next: WorkspaceArtifactVersionDto;
+  } | null>(null);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
 
   useEffect(() => {
     setTitleDraft(activeArtifact?.title ?? "");
   }, [activeArtifact?.id, activeArtifact?.title]);
+
+  useEffect(() => {
+    if (!compareTriggerNonce || !previousVersion || !activeVersion) return;
+    setCompareVersions({ previous: previousVersion, next: activeVersion });
+    // Trigger strictly on nonce increment from command palette.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [compareTriggerNonce]);
 
   const commitTitle = () => {
     if (!activeArtifact) return;
@@ -133,30 +231,88 @@ export function CanvasHost({
     : null;
   const EditorComponent = registration?.EditorComponent ?? null;
 
+  const secondaryRegistration = secondaryArtifact
+    ? CANVAS_KIND_REGISTRY[secondaryArtifact.kind]
+    : null;
+  const SecondaryEditorComponent =
+    secondaryRegistration?.EditorComponent ?? null;
+
+  const canSplit = artifacts.length >= 2 && Boolean(onSplitRight);
+  const isSplitActive = splitMode === "split-canvas" && Boolean(secondaryArtifact);
+
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col bg-background">
       {/* Tab strip */}
       <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-muted/20 px-2">
         <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
-          {artifacts.map((item) => {
+          {visibleArtifacts.map((item) => {
             const reg = CANVAS_KIND_REGISTRY[item.kind];
             const Icon = reg.icon;
             const isActive = item.id === activeArtifact?.id;
+            const isSecondary =
+              isSplitActive && item.id === secondaryArtifact?.id;
+            const ver =
+              item.versions.find((v) => v.id === item.activeVersionId) ??
+              item.versions[0];
             return (
-              <button
+              <div
                 className={cn(
-                  "flex max-w-44 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs transition-colors",
+                  "group/tab flex max-w-48 shrink-0 items-center gap-1 rounded-md px-2 py-1.5 text-xs transition-colors",
                   isActive
                     ? "bg-background font-medium text-foreground shadow-xs ring-1 ring-border/70"
-                    : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+                    : isSecondary
+                      ? "bg-muted/70 font-medium text-foreground ring-1 ring-border/50"
+                      : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
                 )}
+                draggable
                 key={item.id}
-                onClick={() => onSelectArtifact(item.id)}
-                type="button"
+                onDragStart={(event) => {
+                  event.dataTransfer.setData(
+                    CANVAS_DRAG_MIME,
+                    serializeCanvasDragPayload({
+                      artifactId: item.id,
+                      kind: item.kind,
+                      title: item.title,
+                      ...(item.folderPath ? { folderPath: item.folderPath } : {}),
+                      ...(item.fileName ? { fileName: item.fileName } : {}),
+                      ...(ver ? { versionNumber: ver.versionNumber } : {}),
+                    }),
+                  );
+                  event.dataTransfer.effectAllowed = "copy";
+                }}
               >
-                <Icon className="size-3.5 shrink-0" />
-                <span className="truncate">{item.title}</span>
-              </button>
+                <button
+                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left"
+                  onClick={() => onSelectArtifact(item.id)}
+                  title={`${item.title} — drag onto chat composer to reference`}
+                  type="button"
+                >
+                  <Icon className="size-3.5 shrink-0" />
+                  <span className="truncate">{item.title}</span>
+                  {item.isStale ? (
+                    <span
+                      aria-label="Stale artifact"
+                      className="size-1.5 shrink-0 rounded-full bg-amber-500"
+                    />
+                  ) : null}
+                </button>
+                {onCloseTab && visibleArtifacts.length > 1 ? (
+                  <button
+                    aria-label={`Close tab ${item.title}`}
+                    className={cn(
+                      "shrink-0 cursor-pointer rounded p-0.5 text-muted-foreground/70 transition-opacity hover:bg-muted hover:text-foreground",
+                      isActive ? "opacity-80" : "opacity-0 group-hover/tab:opacity-100",
+                    )}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onCloseTab(item.id);
+                    }}
+                    type="button"
+                  >
+                    <XIcon className="size-3" />
+                  </button>
+                ) : null}
+              </div>
             );
           })}
 
@@ -172,7 +328,7 @@ export function CanvasHost({
                 <PlusIcon className="size-3.5" />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="w-56">
+            <DropdownMenuContent align="start" className="w-60">
               {CANVAS_KIND_LIST.map((kindReg) => {
                 const Icon = kindReg.icon;
                 return (
@@ -190,6 +346,26 @@ export function CanvasHost({
                   </DropdownMenuItem>
                 );
               })}
+              {closedArtifacts.length > 0 ? (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuLabel className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                    Reopen closed tab
+                  </DropdownMenuLabel>
+                  {closedArtifacts.slice(0, 6).map((closed) => {
+                    const Icon = CANVAS_KIND_REGISTRY[closed.kind].icon;
+                    return (
+                      <DropdownMenuItem
+                        key={closed.id}
+                        onSelect={() => onSelectArtifact(closed.id)}
+                      >
+                        <Icon className="size-3.5 text-muted-foreground" />
+                        <span className="truncate text-xs">{closed.title}</span>
+                      </DropdownMenuItem>
+                    );
+                  })}
+                </>
+              ) : null}
               {onOpenFromLibrary ? (
                 <>
                   <DropdownMenuSeparator />
@@ -209,6 +385,37 @@ export function CanvasHost({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          {canSplit ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  aria-label={isSplitActive ? "Close split canvas" : "Split canvas right"}
+                  className={cn(
+                    "hidden lg:inline-flex",
+                    isSplitActive
+                      ? "bg-muted text-foreground"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                  onClick={() => {
+                    if (isSplitActive) {
+                      onCloseSplit?.();
+                    } else {
+                      const other = artifacts.find((a) => a.id !== activeArtifact?.id);
+                      onSplitRight?.(other?.id);
+                    }
+                  }}
+                  size="icon-xs"
+                  type="button"
+                  variant="ghost"
+                >
+                  <Columns2Icon className="size-3.5" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">
+                {isSplitActive ? "Single canvas" : "Split canvas"}
+              </TooltipContent>
+            </Tooltip>
+          ) : null}
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
@@ -248,79 +455,177 @@ export function CanvasHost({
         </div>
       </div>
 
-      {/* Active artifact header + editor surface */}
+      {/* Active artifact header + editor surface (optional two-pane split) */}
       {activeArtifact && activeVersion && registration && EditorComponent ? (
-        <>
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 px-3 py-2">
-            <div className="flex min-w-0 flex-1 items-center gap-2">
-              <Badge className="shrink-0 text-[10px]" variant="secondary">
-                {registration.shortLabel}
-              </Badge>
-              <Input
-                aria-label="Artifact title"
-                className="h-7 min-w-24 flex-1 border-transparent bg-transparent px-1.5 text-sm font-medium shadow-none hover:border-border focus-visible:border-border focus-visible:bg-background"
-                onBlur={commitTitle}
-                onChange={(event) => setTitleDraft(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.currentTarget.blur();
-                  } else if (event.key === "Escape") {
-                    setTitleDraft(activeArtifact.title);
-                    event.currentTarget.blur();
-                  }
-                }}
-                value={titleDraft}
-              />
-              <span className="hidden shrink-0 items-center gap-1 text-[11px] text-muted-foreground sm:inline-flex">
-                {saveState === "saving" ? (
-                  <>
-                    <Loader2Icon className="size-3 animate-spin" />
-                    Saving…
-                  </>
-                ) : saveState === "saved" ? (
-                  <>
-                    <CheckIcon className="size-3 text-emerald-500" />
-                    Saved
-                  </>
-                ) : saveState === "error" ? (
-                  <span className="text-destructive">Save failed</span>
-                ) : (
-                  <>v{activeVersion.versionNumber}</>
-                )}
-              </span>
-              {activeArtifact.fileName ? (
-                <Link
-                  className="hidden max-w-44 shrink-0 truncate rounded border border-border/60 bg-muted/40 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground xl:inline-flex"
-                  href={`/library?path=${encodeURIComponent(
-                    joinVfsPath(
+        <div
+          className={cn(
+            "flex min-h-0 flex-1",
+            isSplitActive ? "flex-col lg:flex-row" : "flex-col",
+          )}
+        >
+          {/* Primary pane */}
+          <div
+            className={cn(
+              "flex min-h-0 min-w-0 flex-1 flex-col",
+              isSplitActive && "lg:border-r lg:border-border",
+            )}
+          >
+            {/* Level-1 Universal Interaction Contract header */}
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 px-3 py-2">
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <Badge className="shrink-0 text-[10px]" variant="secondary">
+                  {registration.shortLabel}
+                </Badge>
+                <Input
+                  aria-label="Artifact title"
+                  className="h-7 min-w-24 flex-1 border-transparent bg-transparent px-1.5 text-sm font-medium shadow-none hover:border-border focus-visible:border-border focus-visible:bg-background"
+                  onBlur={commitTitle}
+                  onChange={(event) => setTitleDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.currentTarget.blur();
+                    } else if (event.key === "Escape") {
+                      setTitleDraft(activeArtifact.title);
+                      event.currentTarget.blur();
+                    }
+                  }}
+                  value={titleDraft}
+                />
+                <span className="hidden shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground sm:inline-flex">
+                  {saveState === "saving" ? (
+                    <ActivityStatusPill compact state="saving_artifact" />
+                  ) : saveState === "error" ? (
+                    <ActivityStatusPill compact state="recovering_error" />
+                  ) : saveState === "saved" ? (
+                    <ActivityStatusPill compact state="finished" />
+                  ) : (
+                    <span>v{activeVersion.versionNumber}</span>
+                  )}
+                </span>
+                {activeArtifact.isStale ? (
+                  <Badge
+                    className="shrink-0 gap-1 border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-800 dark:text-amber-200"
+                    title="An upstream dependency changed since this artifact was last updated"
+                    variant="outline"
+                  >
+                    <AlertTriangleIcon className="size-2.5" />
+                    Stale
+                  </Badge>
+                ) : null}
+                {activeArtifact.fileName ? (
+                  <Link
+                    className="hidden max-w-44 shrink-0 truncate rounded border border-border/60 bg-muted/40 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground xl:inline-flex"
+                    href={`/library?path=${encodeURIComponent(
+                      joinVfsPath(
+                        activeArtifact.folderPath ?? "/",
+                        activeArtifact.fileName,
+                      ),
+                    )}`}
+                    title="Open in Library"
+                  >
+                    {joinVfsPath(
                       activeArtifact.folderPath ?? "/",
                       activeArtifact.fileName,
-                    ),
-                  )}`}
-                  title="Open in Library"
-                >
-                  {joinVfsPath(
-                    activeArtifact.folderPath ?? "/",
-                    activeArtifact.fileName,
-                  )}
-                </Link>
-              ) : null}
-            </div>
+                    )}
+                  </Link>
+                ) : null}
+              </div>
 
-            <div className="flex shrink-0 items-center gap-1">
-              {onMoveArtifact || onCopyArtifactToLibrary ? (
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
+              <div className="flex shrink-0 items-center gap-1">
+                {onAskEve ? (
+                  <Button
+                    onClick={() =>
+                      onAskEve(
+                        `Review the "${activeArtifact.title}" ${registration.label.toLowerCase()} artifact (v${activeVersion.versionNumber}): `,
+                      )
+                    }
+                    size="xs"
+                    type="button"
+                    variant="ghost"
+                  >
+                    <SparklesIcon className="size-3" />
+                    Ask eve
+                  </Button>
+                ) : null}
+                {previousVersion ? (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        aria-label="Compare versions"
+                        onClick={() =>
+                          setCompareVersions({
+                            previous: previousVersion,
+                            next: activeVersion,
+                          })
+                        }
+                        size="icon-xs"
+                        type="button"
+                        variant="ghost"
+                      >
+                        <GitCompareArrowsIcon className="size-3.5" />
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent side="bottom">
+                      Compare v{previousVersion.versionNumber} → v{activeVersion.versionNumber}
+                    </TooltipContent>
+                  </Tooltip>
+                ) : null}
+                <Tooltip>
+                  <TooltipTrigger asChild>
                     <Button
-                      aria-label="Library folder actions"
+                      aria-label="Save version checkpoint"
+                      onClick={() => void onCheckpoint(activeArtifact.id)}
                       size="icon-xs"
                       type="button"
                       variant="ghost"
                     >
-                      <FolderInputIcon className="size-3.5" />
+                      <SaveIcon className="size-3.5" />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom">Save checkpoint</TooltipContent>
+                </Tooltip>
+                <Button
+                  onClick={() => setHistoryOpen(true)}
+                  size="xs"
+                  type="button"
+                  variant="outline"
+                >
+                  <HistoryIcon className="size-3" />
+                  v{activeVersion.versionNumber} ({activeArtifact.versions.length})
+                </Button>
+
+                {/* Level-2 More menu */}
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      aria-label="More artifact actions"
+                      size="icon-xs"
+                      type="button"
+                      variant="ghost"
+                    >
+                      <EllipsisIcon className="size-3.5" />
                     </Button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="w-48">
+                  <DropdownMenuContent align="end" className="w-52">
+                    {onAttachToChat ? (
+                      <DropdownMenuItem onSelect={() => onAttachToChat(activeArtifact)}>
+                        <PaperclipIcon className="size-3.5" />
+                        Attach to chat
+                      </DropdownMenuItem>
+                    ) : null}
+                    {canSplit && !isSplitActive ? (
+                      <DropdownMenuItem
+                        onSelect={() => {
+                          const other = artifacts.find(
+                            (a) => a.id !== activeArtifact.id,
+                          );
+                          onSplitRight?.(other?.id);
+                        }}
+                      >
+                        <Columns2Icon className="size-3.5" />
+                        Split right
+                      </DropdownMenuItem>
+                    ) : null}
                     {onMoveArtifact ? (
                       <DropdownMenuItem
                         onSelect={() => onMoveArtifact(activeArtifact)}
@@ -337,82 +642,91 @@ export function CanvasHost({
                         Copy to Library path…
                       </DropdownMenuItem>
                     ) : null}
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      onSelect={() => setDeleteConfirmOpen(true)}
+                      variant="destructive"
+                    >
+                      <Trash2Icon className="size-3.5" />
+                      Delete artifact…
+                    </DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
-              ) : null}
-              {onAskEve ? (
+              </div>
+            </div>
+
+            <ArtifactDiffBar
+              activeVersion={activeVersion}
+              artifact={activeArtifact}
+              onRestoreVersion={onRestoreVersion}
+            />
+
+            <EditorComponent
+              activeVersion={activeVersion}
+              artifact={activeArtifact}
+              onAskEve={onAskEve}
+              onChangeContent={(nextContent, summary) =>
+                onChangeContent(activeArtifact.id, nextContent, summary)
+              }
+              onCrossArtifactAction={onCrossArtifactAction}
+              onSelectionChange={onSelectionChange}
+            />
+          </div>
+
+          {/* Secondary split pane (Canvas A <-> Canvas B) */}
+          {isSplitActive &&
+          secondaryArtifact &&
+          secondaryVersion &&
+          secondaryRegistration &&
+          SecondaryEditorComponent ? (
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col border-t border-border lg:border-t-0">
+              <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-muted/15 px-3">
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <Badge className="shrink-0 text-[10px]" variant="secondary">
+                    {secondaryRegistration.shortLabel}
+                  </Badge>
+                  <select
+                    aria-label="Secondary split artifact"
+                    className="h-7 min-w-0 flex-1 rounded-md border border-border/60 bg-background px-2 text-xs font-medium text-foreground outline-none focus:border-foreground/40"
+                    onChange={(event) =>
+                      onSelectSecondaryArtifact?.(event.target.value)
+                    }
+                    value={secondaryArtifact.id}
+                  >
+                    {artifacts
+                      .filter((a) => a.id !== activeArtifact.id)
+                      .map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.title}
+                        </option>
+                      ))}
+                  </select>
+                  <span className="shrink-0 text-[10px] text-muted-foreground">
+                    v{secondaryVersion.versionNumber}
+                  </span>
+                </div>
                 <Button
-                  onClick={() =>
-                    onAskEve(
-                      `Review the "${activeArtifact.title}" ${registration.label.toLowerCase()} artifact (v${activeVersion.versionNumber}): `,
-                    )
-                  }
-                  size="xs"
+                  aria-label="Close secondary pane"
+                  onClick={() => onCloseSplit?.()}
+                  size="icon-xs"
                   type="button"
                   variant="ghost"
                 >
-                  <SparklesIcon className="size-3" />
-                  Ask eve
+                  <XIcon className="size-3.5" />
                 </Button>
-              ) : null}
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    aria-label="Save version checkpoint"
-                    onClick={() => void onCheckpoint(activeArtifact.id)}
-                    size="icon-xs"
-                    type="button"
-                    variant="ghost"
-                  >
-                    <SaveIcon className="size-3.5" />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent side="bottom">Save checkpoint</TooltipContent>
-              </Tooltip>
-              <Button
-                onClick={() => setHistoryOpen(true)}
-                size="xs"
-                type="button"
-                variant="outline"
-              >
-                <HistoryIcon className="size-3" />
-                v{activeVersion.versionNumber} ({activeArtifact.versions.length})
-              </Button>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    aria-label="Delete artifact"
-                    className="text-muted-foreground hover:text-destructive"
-                    onClick={() => void onDeleteArtifact(activeArtifact.id)}
-                    size="icon-xs"
-                    type="button"
-                    variant="ghost"
-                  >
-                    <Trash2Icon className="size-3.5" />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent side="bottom">Delete artifact</TooltipContent>
-              </Tooltip>
+              </div>
+              <SecondaryEditorComponent
+                activeVersion={secondaryVersion}
+                artifact={secondaryArtifact}
+                onAskEve={onAskEve}
+                onChangeContent={(nextContent, summary) =>
+                  onChangeContent(secondaryArtifact.id, nextContent, summary)
+                }
+                onCrossArtifactAction={onCrossArtifactAction}
+              />
             </div>
-          </div>
-
-          <ArtifactDiffBar
-            activeVersion={activeVersion}
-            artifact={activeArtifact}
-            onRestoreVersion={onRestoreVersion}
-          />
-
-          <EditorComponent
-            activeVersion={activeVersion}
-            artifact={activeArtifact}
-            onAskEve={onAskEve}
-            onChangeContent={(nextContent, summary) =>
-              onChangeContent(activeArtifact.id, nextContent, summary)
-            }
-            onCrossArtifactAction={onCrossArtifactAction}
-            onSelectionChange={onSelectionChange}
-          />
-        </>
+          ) : null}
+        </div>
       ) : (
         <div className="flex flex-1 flex-col items-center justify-center gap-4 p-6 text-center">
           <div className="space-y-1">
@@ -453,7 +767,7 @@ export function CanvasHost({
               Version History — {activeArtifact?.title ?? "Artifact"}
             </DialogTitle>
             <DialogDescription>
-              Restore any prior checkpoint created by you or eve.
+              Compare semantic changes or restore any prior checkpoint created by you or eve.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-1.5">
@@ -488,24 +802,95 @@ export function CanvasHost({
                       {new Date(ver.createdAt).toLocaleString()}
                     </p>
                   </div>
-                  {!isCurrent && activeArtifact ? (
-                    <Button
-                      onClick={() => {
-                        void onRestoreVersion(activeArtifact.id, ver.id);
-                        setHistoryOpen(false);
-                      }}
-                      size="xs"
-                      type="button"
-                      variant="outline"
-                    >
-                      <RotateCcwIcon className="size-3" />
-                      Restore
-                    </Button>
+                  {!isCurrent && activeArtifact && activeVersion ? (
+                    <div className="flex shrink-0 items-center gap-1">
+                      <Button
+                        onClick={() => {
+                          setHistoryOpen(false);
+                          setCompareVersions({
+                            previous: ver,
+                            next: activeVersion,
+                          });
+                        }}
+                        size="xs"
+                        type="button"
+                        variant="ghost"
+                      >
+                        <GitCompareArrowsIcon className="size-3" />
+                        Compare
+                      </Button>
+                      <Button
+                        onClick={() => {
+                          void onRestoreVersion(activeArtifact.id, ver.id);
+                          setHistoryOpen(false);
+                        }}
+                        size="xs"
+                        type="button"
+                        variant="outline"
+                      >
+                        <RotateCcwIcon className="size-3" />
+                        Restore
+                      </Button>
+                    </div>
                   ) : null}
                 </div>
               );
             })}
           </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Semantic Diff Compare Dialog */}
+      {activeArtifact && compareVersions ? (
+        <ArtifactSemanticDiffDialog
+          artifact={activeArtifact}
+          nextVersion={compareVersions.next}
+          onOpenChange={(open) => {
+            if (!open) setCompareVersions(null);
+          }}
+          onRestoreVersion={onRestoreVersion}
+          open={Boolean(compareVersions)}
+          previousVersion={compareVersions.previous}
+        />
+      ) : null}
+
+      {/* Consequential Action Confirmation Dialog for Delete */}
+      <Dialog onOpenChange={setDeleteConfirmOpen} open={deleteConfirmOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Delete artifact?</DialogTitle>
+            <DialogDescription>
+              This permanently removes{" "}
+              <span className="font-medium text-foreground">
+                {activeArtifact?.title ?? "this artifact"}
+              </span>{" "}
+              and all {activeArtifact?.versions.length ?? 0} saved version
+              {(activeArtifact?.versions.length ?? 0) === 1 ? "" : "s"}.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2 sm:gap-2">
+            <Button
+              onClick={() => setDeleteConfirmOpen(false)}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={() => {
+                if (!activeArtifact) return;
+                setDeleteConfirmOpen(false);
+                void onDeleteArtifact(activeArtifact.id);
+              }}
+              size="sm"
+              type="button"
+              variant="destructive"
+            >
+              <Trash2Icon className="size-3.5" />
+              Delete permanently
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>

@@ -5,10 +5,12 @@ import {
   AlertTriangleIcon,
   ArrowUpIcon,
   FileTextIcon,
+  FolderIcon,
   FolderOpenIcon,
   LayoutTemplateIcon,
   Loader2Icon,
   PaperclipIcon,
+  PlugIcon,
   SquareIcon,
   UploadIcon,
   XIcon,
@@ -41,6 +43,10 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import {
+  CANVAS_DRAG_MIME,
+  parseCanvasDragPayload,
+} from "@/lib/canvas/layout-state";
 import {
   LARGE_PASTE_THRESHOLD_CHARS,
   MAX_ATTACHMENTS_PER_MESSAGE,
@@ -77,6 +83,7 @@ export function ChatComposer({
   disabledReason,
   enableAttachments = false,
   enableTemplates = false,
+  enabledConnections,
   footerStart,
   isBusy = false,
   isPreparing = false,
@@ -102,6 +109,7 @@ export function ChatComposer({
   readonly disabledReason?: string;
   readonly enableAttachments?: boolean;
   readonly enableTemplates?: boolean;
+  readonly enabledConnections?: readonly string[];
   readonly footerStart?: ReactNode;
   readonly isBusy?: boolean;
   readonly isPreparing?: boolean;
@@ -138,6 +146,7 @@ export function ChatComposer({
   const [pendingLargePaste, setPendingLargePaste] = useState<string | null>(null);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [mentionFiles, setMentionFiles] = useState<VfsFileDto[]>([]);
+  const [mentionFolders, setMentionFolders] = useState<string[]>([]);
   const [mentionLoading, setMentionLoading] = useState(false);
   const textareaDisabled = disabled || isPreparing;
   const trimmedValue = value.trim();
@@ -323,6 +332,32 @@ export function ChatComposer({
   const handleDrop = useCallback(
     (event: DragEvent<HTMLFormElement>) => {
       if (!enableAttachments || textareaDisabled) return;
+      const canvasRaw = event.dataTransfer.getData(CANVAS_DRAG_MIME);
+      if (canvasRaw) {
+        const payload = parseCanvasDragPayload(canvasRaw);
+        if (payload) {
+          event.preventDefault();
+          setIsDragOver(false);
+          const fullPath =
+            payload.folderPath && payload.fileName
+              ? `${payload.folderPath.replace(/\/+$/, "")}/${payload.fileName}`
+              : undefined;
+          updateAttachments((prev) => [
+            ...prev,
+            {
+              id: `lib:${payload.artifactId}`,
+              source: "library",
+              artifactId: payload.artifactId,
+              title: payload.title,
+              mimeType: "application/vnd.eve-artifact",
+              sizeBytes: 0,
+              parseStatus: "ready",
+              ...(fullPath ? { fullPath } : {}),
+            },
+          ]);
+          return;
+        }
+      }
       if (event.dataTransfer.files && event.dataTransfer.files.length > 0) {
         event.preventDefault();
         setIsDragOver(false);
@@ -331,7 +366,7 @@ export function ChatComposer({
         setIsDragOver(false);
       }
     },
-    [enableAttachments, handleFilesSelected, textareaDisabled],
+    [enableAttachments, handleFilesSelected, textareaDisabled, updateAttachments],
   );
 
   const handlePaste = useCallback(
@@ -353,9 +388,15 @@ export function ChatComposer({
       try {
         const res = await fetch("/api/library?recursive=true");
         if (!res.ok || cancelled) return;
-        const data = (await res.json()) as { files?: VfsFileDto[] };
+        const data = (await res.json()) as {
+          files?: VfsFileDto[];
+          folders?: { path: string }[];
+        };
         if (!cancelled) {
           setMentionFiles(data.files ?? []);
+          setMentionFolders(
+            (data.folders ?? []).map((f) => f.path).filter(Boolean),
+          );
         }
       } catch {
         // Ignore transient mention lookup failure.
@@ -380,8 +421,24 @@ export function ChatComposer({
           file.title.toLowerCase().includes(q) ||
           file.fullPath.toLowerCase().includes(q),
       )
-      .slice(0, 6);
+      .slice(0, 5);
   }, [mentionFiles, mentionQuery]);
+
+  const filteredMentionFolders = useMemo(() => {
+    if (mentionQuery === null) return [];
+    const q = mentionQuery.toLowerCase();
+    return mentionFolders
+      .filter((path) => path !== "/" && (!q || path.toLowerCase().includes(q)))
+      .slice(0, 4);
+  }, [mentionFolders, mentionQuery]);
+
+  const filteredMentionConnections = useMemo(() => {
+    if (mentionQuery === null || !enabledConnections?.length) return [];
+    const q = mentionQuery.toLowerCase();
+    return enabledConnections.filter(
+      (name) => !q || name.toLowerCase().includes(q),
+    );
+  }, [enabledConnections, mentionQuery]);
 
   useImperativeHandle(
     composerRef,
@@ -572,28 +629,91 @@ export function ChatComposer({
             <div className="flex items-center gap-2 px-2 py-2 text-xs text-muted-foreground">
               <Loader2Icon className="size-3.5 animate-spin" /> Loading Library…
             </div>
-          ) : filteredMentions.length === 0 ? (
+          ) : filteredMentions.length === 0 &&
+            filteredMentionFolders.length === 0 &&
+            filteredMentionConnections.length === 0 ? (
             <div className="px-2 py-2 text-xs text-muted-foreground">
-              No matching artifacts.
+              No matching artifacts, folders, or connections.
             </div>
           ) : (
-            filteredMentions.map((file) => (
-              <button
-                className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-muted"
-                key={file.id}
-                onClick={() => {
-                  handleAttachLibraryFile(file);
-                  onChange(value.replace(/(?:^|\s)@([^\s@]{0,40})$/, " ").trimStart());
-                  setMentionQuery(null);
-                }}
-                type="button"
-              >
-                <span className="truncate font-medium">{file.title}</span>
-                <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
-                  {file.fullPath}
-                </span>
-              </button>
-            ))
+            <div className="space-y-1">
+              {filteredMentions.length > 0 ? (
+                <div>
+                  <div className="px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                    Artifacts
+                  </div>
+                  {filteredMentions.map((file) => (
+                    <button
+                      className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-muted"
+                      key={file.id}
+                      onClick={() => {
+                        handleAttachLibraryFile(file);
+                        onChange(value.replace(/(?:^|\s)@([^\s@]{0,40})$/, " ").trimStart());
+                        setMentionQuery(null);
+                      }}
+                      type="button"
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <FileTextIcon className="size-3 shrink-0 text-muted-foreground" />
+                        <span className="truncate font-medium">{file.title}</span>
+                      </span>
+                      <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+                        {file.fullPath}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+              {filteredMentionFolders.length > 0 ? (
+                <div>
+                  <div className="px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                    Folders
+                  </div>
+                  {filteredMentionFolders.map((folderPath) => (
+                    <button
+                      className="flex w-full cursor-pointer items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs hover:bg-muted"
+                      key={folderPath}
+                      onClick={() => {
+                        onChange(
+                          value.replace(
+                            /(?:^|\s)@([^\s@]{0,40})$/,
+                            ` ${folderPath} `,
+                          ).trimStart(),
+                        );
+                        setMentionQuery(null);
+                      }}
+                      type="button"
+                    >
+                      <FolderIcon className="size-3 shrink-0 text-muted-foreground" />
+                      <span className="truncate font-mono text-[11px]">{folderPath}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+              {filteredMentionConnections.length > 0 ? (
+                <div>
+                  <div className="px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                    Connections
+                  </div>
+                  {filteredMentionConnections.map((conn) => (
+                    <button
+                      className="flex w-full cursor-pointer items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs hover:bg-muted"
+                      key={conn}
+                      onClick={() => {
+                        onChange(
+                          value.replace(/(?:^|\s)@([^\s@]{0,40})$/, ` @${conn} `).trimStart(),
+                        );
+                        setMentionQuery(null);
+                      }}
+                      type="button"
+                    >
+                      <PlugIcon className="size-3 shrink-0 text-muted-foreground" />
+                      <span className="capitalize">{conn}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
           )}
         </div>
       ) : null}

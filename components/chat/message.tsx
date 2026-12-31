@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Markdown } from "@/components/chat/markdown";
+import { SourcesSidebar } from "@/components/chat/sources-sidebar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -35,6 +36,11 @@ import {
   type CanvasArtifactCardData,
   type WorkspaceArtifactKind,
 } from "@/lib/canvas/types";
+import {
+  extractCitationsFromToolParts,
+  injectInlineCitationLinks,
+  type CitationSource,
+} from "@/lib/chat/citations";
 import {
   getInitialInputFormValues,
   parseInputFormResponseSummary,
@@ -59,6 +65,7 @@ const streamingTextCache = new Map<string, string>();
 export function AgentMessage({
   canRespond,
   canRunAgain = false,
+  chatId,
   followUpSuggestions,
   isStreaming,
   message,
@@ -72,9 +79,11 @@ export function AgentMessage({
   onSelectFollowUp,
   sandboxContainerName = null,
   turnDetails,
+  workspaceId,
 }: {
   readonly canRespond: boolean;
   readonly canRunAgain?: boolean;
+  readonly chatId?: string;
   readonly followUpSuggestions?: readonly string[];
   readonly isStreaming: boolean;
   readonly message: EveMessage;
@@ -94,8 +103,10 @@ export function AgentMessage({
   readonly onSelectFollowUp?: (prompt: string) => void;
   readonly sandboxContainerName?: string | null;
   readonly turnDetails?: TurnDetailsSummary;
+  readonly workspaceId?: string;
 }) {
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [sourcesOpen, setSourcesOpen] = useState(false);
   const lastTextIndex = message.parts.reduce(
     (last, part, index) => (part.type === "text" ? index : last),
     -1,
@@ -103,6 +114,13 @@ export function AgentMessage({
   const isUser = message.role === "user";
   const messageText = extractMessageText(message);
   const vsCodeHref = buildVsCodeSandboxHref(sandboxContainerName);
+  const citations = useMemo<readonly CitationSource[]>(() => {
+    if (isUser) return [];
+    const toolParts = message.parts.filter(
+      (part): part is EveToolPart => part.type === "tool",
+    );
+    return extractCitationsFromToolParts(toolParts);
+  }, [isUser, message.parts]);
 
   return (
     <article
@@ -134,6 +152,7 @@ export function AgentMessage({
         <div className="w-full max-w-none text-sm leading-relaxed text-foreground">
           <AgentMessageParts
             canRespond={canRespond}
+            citations={citations}
             isUser={isUser}
             lastTextIndex={lastTextIndex}
             messageId={message.id}
@@ -144,6 +163,33 @@ export function AgentMessage({
             parts={message.parts}
             showCaret={isStreaming && message.role === "assistant"}
           />
+          {!isStreaming && citations.length > 0 ? (
+            <div className="mt-1.5 flex items-center gap-1.5 px-3">
+              <button
+                className={cn(
+                  "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors",
+                  sourcesOpen
+                    ? "border-foreground/30 bg-muted text-foreground"
+                    : "border-border/80 bg-muted/30 text-muted-foreground hover:border-foreground/30 hover:bg-muted/60 hover:text-foreground",
+                )}
+                onClick={() => setSourcesOpen((prev) => !prev)}
+                type="button"
+              >
+                <FileTextIcon className="size-3" />
+                Sources ({citations.length})
+              </button>
+            </div>
+          ) : null}
+          {!isStreaming && sourcesOpen && citations.length > 0 ? (
+            <SourcesSidebar
+              chatId={chatId}
+              messageId={message.id}
+              onClose={() => setSourcesOpen(false)}
+              onOpenArtifact={onOpenArtifact}
+              sources={citations}
+              workspaceId={workspaceId}
+            />
+          ) : null}
           {!isStreaming && messageText ? (
             <div className="mt-1 flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
               <CopyMessageButton content={messageText} />
@@ -370,6 +416,7 @@ function CopyMessageButton({
 
 function AgentMessageParts({
   canRespond,
+  citations,
   isUser,
   lastTextIndex,
   messageId,
@@ -381,6 +428,7 @@ function AgentMessageParts({
   showCaret,
 }: {
   readonly canRespond: boolean;
+  readonly citations?: readonly CitationSource[];
   readonly isUser: boolean;
   readonly lastTextIndex: number;
   readonly messageId: string;
@@ -495,8 +543,10 @@ function AgentMessageParts({
     elements.push(
       <AgentMessagePart
         canRespond={canRespond}
+        citations={citations}
         isUser={isUser}
         key={key}
+        onOpenArtifact={onOpenArtifact}
         onRespond={onRespond}
         part={part}
         showCaret={showCaret && index === lastTextIndex}
@@ -512,14 +562,18 @@ function AgentMessageParts({
 
 function AgentMessagePart({
   canRespond,
+  citations,
   isUser,
+  onOpenArtifact,
   onRespond,
   part,
   showCaret,
   streamKey,
 }: {
   readonly canRespond: boolean;
+  readonly citations?: readonly CitationSource[];
   readonly isUser: boolean;
+  readonly onOpenArtifact?: (artifactId: string) => void;
   readonly onRespond: (answers: readonly Answer[]) => void | Promise<void>;
   readonly part: EveMessagePart;
   readonly showCaret: boolean;
@@ -530,7 +584,13 @@ function AgentMessagePart({
       return isUser ? (
         <UserTextPart text={part.text} />
       ) : (
-        <AssistantTextPart showCaret={showCaret} streamKey={streamKey} text={part.text} />
+        <AssistantTextPart
+          citations={citations}
+          onOpenArtifact={onOpenArtifact}
+          showCaret={showCaret}
+          streamKey={streamKey}
+          text={part.text}
+        />
       );
     case "reasoning":
       return <ReasoningPart isStreaming={part.state === "streaming"} text={part.text} />;
@@ -577,24 +637,40 @@ function UserTextPart({ text }: { readonly text: string }) {
 }
 
 function AssistantTextPart({
+  citations,
+  onOpenArtifact,
   showCaret,
   streamKey,
   text,
 }: {
+  readonly citations?: readonly CitationSource[];
+  readonly onOpenArtifact?: (artifactId: string) => void;
   readonly showCaret: boolean;
   readonly streamKey: string;
   readonly text: string;
 }) {
   const smoothedText = useStreamingText(text, showCaret, streamKey);
   const showVisibleCaret = showCaret && smoothedText.length > 0;
+  const renderedText = useMemo(
+    () =>
+      citations && citations.length > 0
+        ? injectInlineCitationLinks(smoothedText, citations)
+        : smoothedText,
+    [citations, smoothedText],
+  );
 
   return (
     // No `animated`/`isAnimating` here: useStreamingText above already does
     // our own incremental reveal, so layering Streamdown's own per-word
     // animation on top double-animates already-incremental text and can
     // spiral into "Maximum update depth exceeded" under fast/long streams.
-    <Markdown caret={showVisibleCaret ? "block" : undefined} isStreaming={showCaret}>
-      {smoothedText}
+    <Markdown
+      caret={showVisibleCaret ? "block" : undefined}
+      citations={citations}
+      isStreaming={showCaret}
+      onOpenArtifact={onOpenArtifact}
+    >
+      {renderedText}
     </Markdown>
   );
 }

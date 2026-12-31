@@ -2,12 +2,16 @@
 
 import {
   ArrowRightIcon,
+  BriefcaseIcon,
+  CheckIcon,
+  ChevronsUpDownIcon,
   ContainerIcon,
   EllipsisIcon,
   FolderTreeIcon,
   LayoutTemplateIcon,
   PanelLeftIcon,
   PlusIcon,
+  SearchIcon,
   Trash2Icon,
 } from "lucide-react";
 import Link from "next/link";
@@ -28,6 +32,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { ChatListItem, SetupStatus, Viewer } from "@/lib/chat/types";
+import type { WorkspaceDto } from "@/lib/chat/workspace-context";
 import { cn } from "@/lib/utils";
 
 const activeRowClass = "bg-muted/50 text-foreground hover:bg-muted/60";
@@ -35,6 +40,7 @@ const inactiveRowClass = "text-muted-foreground hover:bg-muted/50 hover:text-for
 
 export function ChatSidebar({
   activeChatId,
+  activeWorkspaceId = null,
   className,
   chats,
   hasMoreChats = false,
@@ -44,12 +50,16 @@ export function ChatSidebar({
   onLoadMoreChats,
   onNavigate,
   onNewChat,
+  onOpenCommandPalette,
+  onSelectWorkspace,
   onSignIn,
   onToggleSidebar,
   setupStatus,
   viewer,
+  workspaces = [],
 }: {
   readonly activeChatId: string | null;
+  readonly activeWorkspaceId?: string | null;
   readonly className?: string;
   readonly chats: readonly ChatListItem[];
   readonly hasMoreChats?: boolean;
@@ -59,11 +69,17 @@ export function ChatSidebar({
   readonly onLoadMoreChats?: () => void | Promise<void>;
   readonly onNavigate?: (chatId?: string | null) => void;
   readonly onNewChat: () => void;
+  readonly onOpenCommandPalette?: () => void;
+  readonly onSelectWorkspace?: (workspaceId: string | null) => void;
   readonly onSignIn?: () => void;
   readonly onToggleSidebar?: () => void;
   readonly setupStatus: SetupStatus;
   readonly viewer: Viewer | null;
+  readonly workspaces?: readonly WorkspaceDto[];
 }) {
+  const activeWorkspace = activeWorkspaceId
+    ? workspaces.find((ws) => ws.id === activeWorkspaceId) ?? null
+    : null;
   const authDisabled = !setupStatus.appReady;
   const sentinelRef = useRef<HTMLDivElement | null>(null);
 
@@ -121,6 +137,78 @@ export function ChatSidebar({
             </Button>
           ) : null}
         </div>
+        {onOpenCommandPalette ? (
+          <button
+            className="flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-border/70 bg-muted/20 px-2 text-xs text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
+            onClick={onOpenCommandPalette}
+            type="button"
+          >
+            <span className="flex items-center gap-1.5">
+              <SearchIcon className="size-3.5" />
+              <span>Search…</span>
+            </span>
+            <kbd className="rounded border border-border/70 bg-background/70 px-1 py-0.5 font-mono text-[10px]">
+              ⌘K
+            </kbd>
+          </button>
+        ) : null}
+        {viewer && onSelectWorkspace ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                className="flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-border/60 bg-background px-2 text-xs text-foreground transition-colors hover:bg-muted/50"
+                type="button"
+              >
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <BriefcaseIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                  <span className="truncate font-medium">
+                    {activeWorkspace ? activeWorkspace.name : "All workspaces"}
+                  </span>
+                </span>
+                <ChevronsUpDownIcon className="size-3 shrink-0 text-muted-foreground" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="w-56">
+              <DropdownMenuItem onSelect={() => onSelectWorkspace(null)}>
+                <CheckIcon
+                  className={cn(
+                    "size-3.5",
+                    activeWorkspaceId === null ? "opacity-100" : "opacity-0",
+                  )}
+                />
+                <span>All workspaces</span>
+              </DropdownMenuItem>
+              {workspaces.length > 0 ? <DropdownMenuSeparator /> : null}
+              {workspaces.map((ws) => (
+                <DropdownMenuItem
+                  key={ws.id}
+                  onSelect={() => onSelectWorkspace(ws.id)}
+                >
+                  <CheckIcon
+                    className={cn(
+                      "size-3.5",
+                      activeWorkspaceId === ws.id ? "opacity-100" : "opacity-0",
+                    )}
+                  />
+                  <span className="truncate">{ws.name}</span>
+                </DropdownMenuItem>
+              ))}
+              <DropdownMenuSeparator />
+              <DropdownMenuItem asChild>
+                <Link href="/workspaces" onClick={() => onNavigate?.(null)}>
+                  <BriefcaseIcon className="size-3.5" />
+                  <span>Manage workspaces</span>
+                </Link>
+              </DropdownMenuItem>
+              <DropdownMenuItem asChild>
+                <Link href="/workspaces?create=1" onClick={() => onNavigate?.(null)}>
+                  <PlusIcon className="size-3.5" />
+                  <span>New workspace</span>
+                </Link>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : null}
         <Suspense
           fallback={
             <SidebarNavLinksView
@@ -337,10 +425,12 @@ function SidebarNavLinksView({
   readonly onNewChat: () => void;
   readonly pathname: string | null;
 }) {
+  const workspacesActive = Boolean(pathname?.startsWith("/workspaces"));
   const templatesActive = pathname === "/templates";
   const libraryActive = pathname === "/library";
   const newSessionActive =
     activeChatId === null &&
+    !workspacesActive &&
     pathname !== "/templates" &&
     pathname !== "/library" &&
     pathname !== "/settings";
@@ -361,6 +451,17 @@ function SidebarNavLinksView({
         <PlusIcon className="size-4" />
         New session
       </button>
+      <Link
+        className={cn(
+          "flex h-8 items-center gap-2 rounded-md px-2 text-left text-sm transition-colors",
+          workspacesActive ? activeRowClass : inactiveRowClass,
+        )}
+        href="/workspaces"
+        onClick={() => onNavigate?.(null)}
+      >
+        <BriefcaseIcon className="size-4" />
+        Workspaces
+      </Link>
       <Link
         className={cn(
           "flex h-8 items-center gap-2 rounded-md px-2 text-left text-sm transition-colors",

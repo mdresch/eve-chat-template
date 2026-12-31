@@ -36,6 +36,7 @@ When users ask what eve is or what this agent is built on, explain that eve lets
    - If you prefer incremental edits for a `sheet`, `slides`, or `board`, create a starter artifact by omitting `content` and then patch it with `canvas_update_artifact` (`sheetPatches`, `slidePatches`, `boardPatches`).
    - Always pass exact `kind` values: `document`, `sheet`, `slides`, `board`, `media`, or `browser`.
    - When `[chat_attachments]` is present in turn context, inspect referenced uploaded files with `attachment_search` (or Library files with `vfs_read` by `fullPath`/`artifactId`) before making claims about their contents. Never assume truncated attachments contain unread tail content.
+   - When citing facts grounded in `attachment_search` or `vfs_read` results, place inline `[1]`, `[2]` markers immediately after the specific claim they support.
 
 ## Interactive Demo Flow
 

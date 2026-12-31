@@ -14,6 +14,8 @@ import {
 } from "react";
 import { ChevronDownIcon, ChevronUpIcon } from "lucide-react";
 import { Streamdown } from "streamdown";
+import { CitationChip } from "@/components/chat/citation-chip";
+import { parseCitationHref, type CitationSource } from "@/lib/chat/citations";
 import { isSafeExternalUrl } from "@/lib/chat/safe-links";
 import { cn } from "@/lib/utils";
 
@@ -22,6 +24,8 @@ const COLLAPSE_CODE_LINE_THRESHOLD = 30;
 
 export type MarkdownProps = ComponentProps<typeof Streamdown> & {
   readonly isStreaming?: boolean;
+  readonly citations?: readonly CitationSource[];
+  readonly onOpenArtifact?: (artifactId: string) => void;
 };
 
 function extractNodeText(node: ReactNode): string {
@@ -236,18 +240,59 @@ const markdownComponents: MarkdownProps["components"] = {
 };
 
 export const Markdown = memo(function Markdown({
+  citations,
   className,
   components: customComponents,
   isStreaming = false,
+  onOpenArtifact,
   ...props
 }: MarkdownProps) {
   const mergedComponents = useMemo<MarkdownProps["components"]>(
     () => ({
       ...markdownComponents,
+      a: ({ className: linkClassName, href, children, ...linkProps }) => {
+        const citeIndex = parseCitationHref(href);
+        if (citeIndex !== null && citations && citations.length > 0) {
+          const source = citations.find((s) => s.index === citeIndex);
+          if (source) {
+            return (
+              <CitationChip onOpenArtifact={onOpenArtifact} source={source} />
+            );
+          }
+        }
+        if (!isSafeExternalUrl(href)) {
+          return (
+            <span
+              className={cn(
+                "font-medium text-muted-foreground underline decoration-dotted underline-offset-4",
+                linkClassName,
+              )}
+              title="Blocked unsafe link scheme"
+            >
+              {children}
+            </span>
+          );
+        }
+
+        return (
+          <a
+            className={cn(
+              "font-medium text-foreground underline decoration-border underline-offset-4 transition-colors hover:decoration-foreground",
+              linkClassName,
+            )}
+            href={href}
+            rel="noreferrer"
+            target="_blank"
+            {...linkProps}
+          >
+            {children}
+          </a>
+        );
+      },
       pre: (preProps) => <CollapsiblePre isStreaming={isStreaming} {...preProps} />,
       ...customComponents,
     }),
-    [customComponents, isStreaming],
+    [citations, customComponents, isStreaming, onOpenArtifact],
   );
 
   return (

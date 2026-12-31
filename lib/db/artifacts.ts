@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, desc, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import {
   computeContentHash,
   type ArtifactActorType,
@@ -723,6 +723,72 @@ export async function listRecentArtifactsByUser(
   }
 
   return summaries;
+}
+
+export async function listArtifactsByIds(
+  userId: string,
+  artifactIds: readonly string[],
+): Promise<WorkspaceArtifactSummaryDto[]> {
+  const uniqueIds = [...new Set(artifactIds.filter((id) => id.trim().length > 0))];
+  if (uniqueIds.length === 0) {
+    return [];
+  }
+
+  const rows = await db
+    .select({
+      id: workspaceArtifact.id,
+      chatId: workspaceArtifact.chatId,
+      kind: workspaceArtifact.kind,
+      title: workspaceArtifact.title,
+      folderPath: workspaceArtifact.folderPath,
+      fileName: workspaceArtifact.fileName,
+      starred: workspaceArtifact.starred,
+      tags: workspaceArtifact.tags,
+      updatedAt: workspaceArtifact.updatedAt,
+      activeVersionId: workspaceArtifact.activeVersionId,
+    })
+    .from(workspaceArtifact)
+    .where(
+      and(
+        eq(workspaceArtifact.userId, userId),
+        inArray(workspaceArtifact.id, uniqueIds),
+      ),
+    );
+
+  if (rows.length === 0) {
+    return [];
+  }
+
+  const byId = new Map<string, WorkspaceArtifactSummaryDto>();
+  for (const row of rows) {
+    let activeVersionNumber = 1;
+    if (row.activeVersionId) {
+      const [ver] = await db
+        .select({ versionNumber: workspaceArtifactVersion.versionNumber })
+        .from(workspaceArtifactVersion)
+        .where(eq(workspaceArtifactVersion.id, row.activeVersionId))
+        .limit(1);
+      if (ver) {
+        activeVersionNumber = ver.versionNumber;
+      }
+    }
+    byId.set(row.id, {
+      id: row.id,
+      chatId: row.chatId ?? null,
+      kind: row.kind,
+      title: row.title,
+      folderPath: row.folderPath ?? "/",
+      fileName: row.fileName ?? slugifyFileName(row.title, row.kind),
+      starred: Boolean(row.starred),
+      tags: Array.isArray(row.tags) ? row.tags : [],
+      updatedAt: row.updatedAt.toISOString(),
+      activeVersionNumber,
+    });
+  }
+
+  return uniqueIds
+    .map((id) => byId.get(id))
+    .filter((item): item is WorkspaceArtifactSummaryDto => Boolean(item));
 }
 
 export async function deleteArtifact(

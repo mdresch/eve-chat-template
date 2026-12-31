@@ -25,6 +25,7 @@ import { AuthDisplayLoggedOut } from "@/components/auth/auth-display";
 import { SignInModal } from "@/components/auth/sign-in-modal";
 import { ChatSidebar } from "@/components/chat/sidebar";
 import { VercelEnvBanner } from "@/components/chat/vercel-env-banner";
+import { GlobalCommandPalette } from "@/components/workspace/command-palette";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
@@ -34,7 +35,10 @@ import {
   SIDEBAR_COOKIE_NAME,
 } from "@/lib/chat/sidebar-state";
 import type { ChatListItem, SetupStatus, Viewer } from "@/lib/chat/types";
+import type { WorkspaceDto } from "@/lib/chat/workspace-context";
 import { cn } from "@/lib/utils";
+
+const ACTIVE_WORKSPACE_STORAGE_KEY = "eve-active-workspace-id";
 
 export function AgentChatShell({
   children,
@@ -65,6 +69,9 @@ export function AgentChatShell({
   const [viewerState, setViewerState] = useState(viewer);
   const [setupStatusState, setSetupStatusState] = useState(setupStatus);
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
+  const [workspaces, setWorkspaces] = useState<WorkspaceDto[]>([]);
+  const [activeWorkspaceId, setActiveWorkspaceIdState] = useState<string | null>(null);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [enabledConnections, setEnabledConnections] = useState<EnabledConnections>({
     linear: true,
     notion: true,
@@ -273,45 +280,107 @@ export function AgentChatShell({
     };
   }, [setBootstrapData]);
 
+  useEffect(() => {
+    try {
+      const savedWs = window.localStorage.getItem(ACTIVE_WORKSPACE_STORAGE_KEY);
+      if (savedWs) {
+        setActiveWorkspaceIdState(savedWs);
+      }
+    } catch {}
+  }, []);
+
+  const setActiveWorkspaceId = useCallback((workspaceId: string | null) => {
+    setActiveWorkspaceIdState(workspaceId);
+    try {
+      if (workspaceId) {
+        window.localStorage.setItem(ACTIVE_WORKSPACE_STORAGE_KEY, workspaceId);
+      } else {
+        window.localStorage.removeItem(ACTIVE_WORKSPACE_STORAGE_KEY);
+      }
+    } catch {}
+  }, []);
+
+  const refreshWorkspaces = useCallback(async () => {
+    if (!viewerState || !setupReady) {
+      setWorkspaces([]);
+      return;
+    }
+    try {
+      const res = await fetch("/api/workspaces");
+      if (!res.ok) return;
+      const data = (await res.json()) as { workspaces?: WorkspaceDto[] };
+      const list = data.workspaces ?? [];
+      setWorkspaces(list);
+      setActiveWorkspaceIdState((current) =>
+        current && !list.some((ws) => ws.id === current) ? null : current,
+      );
+    } catch {
+      // Ignore transient network errors when loading optional workspaces.
+    }
+  }, [setupReady, viewerState]);
+
+  useEffect(() => {
+    if (!viewerState || !setupReady) {
+      setWorkspaces([]);
+      return;
+    }
+    void refreshWorkspaces();
+  }, [refreshWorkspaces, setupReady, viewerState]);
+
+  const openCommandPalette = useCallback(() => {
+    setCommandPaletteOpen(true);
+  }, []);
+
   const contextValue = useMemo(
     () => ({
       activeChatId,
+      activeWorkspaceId,
       chats: history,
       collapseDesktopSidebar,
       desktopSidebarOpen,
       enabledConnections,
       isLoadingChats: historyLoading,
+      openCommandPalette,
       openSidebar,
+      refreshWorkspaces,
       removeChat,
       requestSignIn,
       setActiveChatId,
+      setActiveWorkspaceId,
       setConnectionEnabled,
       setupStatus: setupStatusState,
       touchChat,
       updateChatTitle,
       viewer: viewerState,
+      workspaces,
     }),
     [
       activeChatId,
+      activeWorkspaceId,
       collapseDesktopSidebar,
       desktopSidebarOpen,
       enabledConnections,
       history,
       historyLoading,
+      openCommandPalette,
       openSidebar,
+      refreshWorkspaces,
       removeChat,
       requestSignIn,
+      setActiveWorkspaceId,
       setConnectionEnabled,
       setupStatusState,
       touchChat,
       updateChatTitle,
       viewerState,
+      workspaces,
     ],
   );
 
   const sidebar = (
     <ChatSidebar
       activeChatId={activeChatId}
+      activeWorkspaceId={activeWorkspaceId}
       chats={history}
       hasMoreChats={Boolean(nextCursor)}
       isLoadingChats={historyLoading}
@@ -320,10 +389,13 @@ export function AgentChatShell({
       onLoadMoreChats={loadMoreChats}
       onNavigate={handleSidebarNavigate}
       onNewChat={startNewChat}
+      onOpenCommandPalette={openCommandPalette}
+      onSelectWorkspace={setActiveWorkspaceId}
       onSignIn={() => requestSignIn()}
       onToggleSidebar={() => setDesktopSidebarOpenPersisted(false)}
       setupStatus={setupStatusState}
       viewer={viewerState}
+      workspaces={workspaces}
     />
   );
   const loggedOutAuthActions = historyLoading ? (
@@ -403,8 +475,9 @@ export function AgentChatShell({
           <div className="fixed inset-y-0 left-0 z-50 md:hidden">
             <ChatSidebar
               activeChatId={activeChatId}
-              chats={history}
+              activeWorkspaceId={activeWorkspaceId}
               className="w-[84vw] max-w-80"
+              chats={history}
               hasMoreChats={Boolean(nextCursor)}
               isLoadingChats={historyLoading}
               isLoadingMore={loadingMore}
@@ -412,12 +485,32 @@ export function AgentChatShell({
               onLoadMoreChats={loadMoreChats}
               onNavigate={handleSidebarNavigate}
               onNewChat={startNewChat}
+              onOpenCommandPalette={() => {
+                setMobileSidebarOpen(false);
+                openCommandPalette();
+              }}
+              onSelectWorkspace={setActiveWorkspaceId}
               onSignIn={() => requestSignIn()}
               setupStatus={setupStatusState}
               viewer={viewerState}
+              workspaces={workspaces}
             />
           </div>
         ) : null}
+
+        <Suspense fallback={null}>
+          <GlobalCommandPalette
+            activeWorkspaceId={activeWorkspaceId}
+            chats={history}
+            enabledConnections={enabledConnections}
+            onNewChat={startNewChat}
+            onOpenChange={setCommandPaletteOpen}
+            onSelectWorkspace={setActiveWorkspaceId}
+            onToggleConnection={setConnectionEnabled}
+            open={commandPaletteOpen}
+            workspaces={workspaces}
+          />
+        </Suspense>
 
         <SignInModal
           callbackPath={signInCallbackPath}

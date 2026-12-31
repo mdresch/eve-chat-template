@@ -17,6 +17,7 @@ export type DocumentCanvasContent = {
   readonly kind: "document";
   readonly markdown: string;
   readonly tiptapJson?: Record<string, unknown>;
+  readonly schemaVersion?: number;
 };
 
 export type SheetCellFormat = "text" | "number" | "currency" | "percent" | "date";
