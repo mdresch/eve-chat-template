@@ -61,6 +61,7 @@ Sequence engineering to lock down data integrity, lineage, and execution securit
 
 ## Related plans in this repository
 
+- [docs/assessment-framework/README.md](../assessment-framework/README.md) — Multidimensional Assessment & Standards Compliance Framework (Phases 4A–4C, extending templates and universal workspace into an independent continuous assurance platform).
 - [docs/composer-attachments/implementation-plan.md](../composer-attachments/implementation-plan.md) — original v1 draft for composer attachments (superseded/incorporated by Phase 1's presigned upload architecture).
 - [docs/workspace-canvas/README.md](../workspace-canvas/README.md) — 6-kind canvas suite (completed Phases 1–6).
 - [docs/workspace-library/README.md](../workspace-library/README.md) — Postgres virtual filesystem and sandbox transfer (completed Phases 1–4).
