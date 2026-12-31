@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  type AnyPgColumn,
   bigint,
   boolean,
   index,
@@ -26,6 +27,28 @@ import type {
 } from "../canvas/lineage";
 import type { ChunkProvenanceMetadata } from "../attachments/chunking";
 import type { AttachmentParseStatus } from "../chat/attachments";
+import type {
+  AssessmentAttestation,
+  AssessmentBundleManifestEntry,
+  AssessmentDimension,
+  AssessmentDimensionSummary,
+  AssessmentStaleReason,
+  AutomatedEvaluatorTier,
+  ConfidenceLabel,
+  ConformanceMode,
+  ContentOrigin,
+  ControlMappingRelationship,
+  ControlSeverity,
+  ControlVerdict,
+  DeterministicRuleSpec,
+  EvidenceRef,
+  FailureBucket,
+  OverallVerdict,
+  PackageReviewStatus,
+  PackageStatus,
+  RetentionPolicy,
+  SubjectKind,
+} from "../assessment/types";
 import type {
   EvalTopology,
 } from "../evals/benchmark";
@@ -1071,6 +1094,355 @@ export const agentEvalRun = pgTable(
   ],
 );
 
+export const standardPackage = pgTable(
+  "standard_package",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").references(() => user.id, { onDelete: "cascade" }),
+    isSystem: boolean("is_system").notNull().default(false),
+    slug: text("slug").notNull(),
+    name: text("name").notNull(),
+    edition: text("edition").notNull(),
+    issuingAuthority: text("issuing_authority").notNull(),
+    conformanceMode: text("conformance_mode").$type<ConformanceMode>().notNull(),
+    sourceEditionRef: text("source_edition_ref").notNull(),
+    contentOrigin: text("content_origin").$type<ContentOrigin>().notNull(),
+    licenseNotice: text("license_notice"),
+    reviewStatus: text("review_status")
+      .$type<PackageReviewStatus>()
+      .notNull()
+      .default("draft"),
+    reviewedBy: text("reviewed_by"),
+    reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+    applicabilityCriteria: jsonb("applicability_criteria")
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default({}),
+    scoringMethodology: jsonb("scoring_methodology")
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default({}),
+    effectiveDate: timestamp("effective_date", { withTimezone: true }),
+    supersededById: text("superseded_by_id").references(
+      (): AnyPgColumn => standardPackage.id,
+      { onDelete: "set null" },
+    ),
+    status: text("status").$type<PackageStatus>().notNull().default("active"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("idx_standard_package_owner_slug_edition").on(
+      sql`COALESCE(${table.userId}, '__system__')`,
+      table.slug,
+      table.edition,
+    ),
+    index("idx_standard_package_status_mode").on(
+      table.status,
+      table.conformanceMode,
+    ),
+  ],
+);
+
+export const standardControl = pgTable(
+  "standard_control",
+  {
+    id: text("id").primaryKey(),
+    packageId: text("package_id")
+      .notNull()
+      .references(() => standardPackage.id, { onDelete: "cascade" }),
+    controlCode: text("control_code").notNull(),
+    dimension: text("dimension").$type<AssessmentDimension>().notNull(),
+    category: text("category"),
+    title: text("title").notNull(),
+    authoritativeRef: text("authoritative_ref").notNull(),
+    authoritativeText: text("authoritative_text"),
+    interpretationSummary: text("interpretation_summary").notNull(),
+    assessmentQuestions: jsonb("assessment_questions")
+      .$type<string[]>()
+      .notNull()
+      .default([]),
+    evidenceRequirements: jsonb("evidence_requirements")
+      .$type<string[]>()
+      .notNull()
+      .default([]),
+    deterministicRules: jsonb("deterministic_rules")
+      .$type<DeterministicRuleSpec[]>()
+      .notNull()
+      .default([]),
+    mandatory: boolean("mandatory").notNull().default(false),
+    severity: text("severity")
+      .$type<ControlSeverity>()
+      .notNull()
+      .default("medium"),
+    weight: numeric("weight", { precision: 6, scale: 4 })
+      .notNull()
+      .default("1.0000"),
+  },
+  (table) => [
+    uniqueIndex("idx_standard_control_package_code").on(
+      table.packageId,
+      table.controlCode,
+    ),
+    index("idx_standard_control_package_dim_mand").on(
+      table.packageId,
+      table.dimension,
+      table.mandatory,
+    ),
+  ],
+);
+
+export const standardControlMapping = pgTable(
+  "standard_control_mapping",
+  {
+    id: text("id").primaryKey(),
+    sourceControlId: text("source_control_id")
+      .notNull()
+      .references(() => standardControl.id, { onDelete: "cascade" }),
+    targetControlId: text("target_control_id")
+      .notNull()
+      .references(() => standardControl.id, { onDelete: "cascade" }),
+    relationship: text("relationship")
+      .$type<ControlMappingRelationship>()
+      .notNull(),
+    rationale: text("rationale"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("idx_standard_control_mapping_pair").on(
+      table.sourceControlId,
+      table.targetControlId,
+    ),
+  ],
+);
+
+export const assessmentSubject = pgTable(
+  "assessment_subject",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    workspaceId: text("workspace_id").references(() => workspace.id, {
+      onDelete: "set null",
+    }),
+    subjectKind: text("subject_kind").$type<SubjectKind>().notNull(),
+    sourceSystem: text("source_system").notNull(),
+    internalArtifactId: text("internal_artifact_id").references(
+      () => workspaceArtifact.id,
+      { onDelete: "set null" },
+    ),
+    internalVersionId: text("internal_version_id").references(
+      () => workspaceArtifactVersion.id,
+      { onDelete: "set null" },
+    ),
+    attachmentId: text("attachment_id").references(() => workspaceAttachment.id, {
+      onDelete: "set null",
+    }),
+    externalId: text("external_id"),
+    externalUrl: text("external_url"),
+    externalVersion: text("external_version"),
+    title: text("title").notNull(),
+    contentHash: text("content_hash").notNull(),
+    bundleManifest: jsonb("bundle_manifest").$type<
+      AssessmentBundleManifestEntry[] | null
+    >(),
+    retentionPolicy: text("retention_policy")
+      .$type<RetentionPolicy>()
+      .notNull()
+      .default("standard"),
+    capturedAt: timestamp("captured_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index("idx_assessment_subject_user_source_ext").on(
+      table.userId,
+      table.sourceSystem,
+      table.externalId,
+    ),
+    index("idx_assessment_subject_user_hash").on(
+      table.userId,
+      table.contentHash,
+    ),
+  ],
+);
+
+export const assessmentRun = pgTable(
+  "assessment_run",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    workspaceId: text("workspace_id").references(() => workspace.id, {
+      onDelete: "set null",
+    }),
+    subjectId: text("subject_id")
+      .notNull()
+      .references(() => assessmentSubject.id, { onDelete: "cascade" }),
+    jobId: text("job_id").references(() => workspaceJob.id, {
+      onDelete: "set null",
+    }),
+    previousRunId: text("previous_run_id").references(
+      (): AnyPgColumn => assessmentRun.id,
+      { onDelete: "set null" },
+    ),
+    packageIds: jsonb("package_ids").$type<string[]>().notNull(),
+    evidenceHashes: jsonb("evidence_hashes")
+      .$type<string[]>()
+      .notNull()
+      .default([]),
+    rubricVersion: text("rubric_version").notNull().default("1.0"),
+    overallVerdict: text("overall_verdict").$type<OverallVerdict>().notNull(),
+    dimensionScores: jsonb("dimension_scores")
+      .$type<AssessmentDimensionSummary[]>()
+      .notNull(),
+    confidenceScore: numeric("confidence_score", {
+      precision: 5,
+      scale: 4,
+    }).notNull(),
+    confidenceLabel: text("confidence_label").$type<ConfidenceLabel>().notNull(),
+    maturityLevel: integer("maturity_level"),
+    costUsdEstimated: numeric("cost_usd_estimated", {
+      precision: 12,
+      scale: 6,
+    })
+      .notNull()
+      .default("0"),
+    modelBreakdown: jsonb("model_breakdown").$type<Record<
+      string,
+      unknown
+    > | null>(),
+    idempotencyKey: text("idempotency_key"),
+    attestation: jsonb("attestation").$type<AssessmentAttestation>().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index("idx_assessment_run_user_subject_created").on(
+      table.userId,
+      table.subjectId,
+      table.createdAt,
+    ),
+    index("idx_assessment_run_user_verdict_created").on(
+      table.userId,
+      table.overallVerdict,
+      table.createdAt,
+    ),
+    uniqueIndex("idx_assessment_run_user_idempotency")
+      .on(table.userId, table.idempotencyKey)
+      .where(sql`${table.idempotencyKey} IS NOT NULL`),
+  ],
+);
+
+export const assessmentRunStatus = pgTable(
+  "assessment_run_status",
+  {
+    runId: text("run_id")
+      .primaryKey()
+      .references(() => assessmentRun.id, { onDelete: "cascade" }),
+    isStale: boolean("is_stale").notNull().default(false),
+    staleReason: jsonb("stale_reason").$type<AssessmentStaleReason | null>(),
+    supersededByRunId: text("superseded_by_run_id").references(
+      (): AnyPgColumn => assessmentRun.id,
+      { onDelete: "set null" },
+    ),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index("idx_assessment_run_status_stale").on(
+      table.isStale,
+      table.updatedAt,
+    ),
+  ],
+);
+
+export const assessmentFinding = pgTable(
+  "assessment_finding",
+  {
+    id: text("id").primaryKey(),
+    runId: text("run_id")
+      .notNull()
+      .references(() => assessmentRun.id, { onDelete: "cascade" }),
+    packageId: text("package_id")
+      .notNull()
+      .references(() => standardPackage.id),
+    controlId: text("control_id")
+      .notNull()
+      .references(() => standardControl.id),
+    verdict: text("verdict").$type<ControlVerdict>().notNull(),
+    evaluatorTier: text("evaluator_tier")
+      .$type<AutomatedEvaluatorTier>()
+      .notNull(),
+    score: numeric("score", { precision: 5, scale: 4 }),
+    maturityLevel: integer("maturity_level"),
+    applicabilityRationale: text("applicability_rationale"),
+    evidenceRefs: jsonb("evidence_refs")
+      .$type<EvidenceRef[]>()
+      .notNull()
+      .default([]),
+    gapDiagnosis: text("gap_diagnosis"),
+    remediation: text("remediation"),
+    failureBucket: text("failure_bucket").$type<FailureBucket | null>(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("idx_assessment_finding_run_control").on(
+      table.runId,
+      table.controlId,
+    ),
+    index("idx_assessment_finding_run_verdict_pkg").on(
+      table.runId,
+      table.verdict,
+      table.packageId,
+    ),
+  ],
+);
+
+export const assessmentFindingOverride = pgTable(
+  "assessment_finding_override",
+  {
+    id: text("id").primaryKey(),
+    findingId: text("finding_id")
+      .notNull()
+      .references(() => assessmentFinding.id, { onDelete: "cascade" }),
+    overrideVerdict: text("override_verdict").$type<ControlVerdict>().notNull(),
+    applicabilityRationale: text("applicability_rationale").notNull(),
+    overriddenBy: text("overridden_by").notNull(),
+    auditEventId: text("audit_event_id"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index("idx_assessment_finding_override_finding_created").on(
+      table.findingId,
+      table.createdAt,
+    ),
+  ],
+);
+
+export type StandardPackage = typeof standardPackage.$inferSelect;
+export type StandardControl = typeof standardControl.$inferSelect;
+export type StandardControlMapping = typeof standardControlMapping.$inferSelect;
+export type AssessmentSubject = typeof assessmentSubject.$inferSelect;
+export type AssessmentRun = typeof assessmentRun.$inferSelect;
+export type AssessmentRunStatus = typeof assessmentRunStatus.$inferSelect;
+export type AssessmentFinding = typeof assessmentFinding.$inferSelect;
+export type AssessmentFindingOverride =
+  typeof assessmentFindingOverride.$inferSelect;
 export type SyncSubscription = typeof syncSubscription.$inferSelect;
 export type SyncWatermark = typeof syncWatermark.$inferSelect;
 export type SyncEventDedupe = typeof syncEventDedupe.$inferSelect;
