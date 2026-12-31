@@ -71,6 +71,13 @@
       "when": 1798795200000,
       "tag": "0009_artifact_lineage_and_provenance",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1798881600000,
+      "tag": "0010_execution_audit_log",
+      "breakpoints": true
     }
   ]
 }

@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  bigint,
   boolean,
   index,
   integer,
@@ -30,6 +31,12 @@ import type {
   WorkspaceSandboxProfile,
   WorkspaceVisibility,
 } from "../chat/workspace-context";
+import type {
+  ContainmentState,
+  ExecutionPolicyVerdict,
+  ExecutionRiskClass,
+  IsolationClass,
+} from "../execution/types";
 import {
   TEMPLATE_VERSION_STATUS_VALUES,
   type TemplateHintsDefinition,
@@ -566,6 +573,149 @@ export const artifactLineageEdge = pgTable(
   ],
 );
 
+export const executionAuditLog = pgTable(
+  "execution_audit_log",
+  {
+    eventId: text("event_id").primaryKey(),
+    chainSeq: bigint("chain_seq", { mode: "number" }).notNull(),
+    eventTime: timestamp("event_time", { withTimezone: true })
+      .notNull()
+      .default(sql`date_trunc('milliseconds', now())`),
+    observedTime: timestamp("observed_time", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    runId: text("run_id"),
+    traceId: text("trace_id"),
+    spanId: text("span_id"),
+    parentId: text("parent_id"),
+    eventName: text("event_name").notNull(),
+    schemaVersion: integer("schema_version").notNull().default(1),
+    nonce: text("nonce").notNull(),
+    tenantId: text("tenant_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    workspaceId: text("workspace_id").references(() => workspace.id, {
+      onDelete: "set null",
+    }),
+    actorType: text("actor_type").notNull(),
+    actorId: text("actor_id").notNull(),
+    agentId: text("agent_id"),
+    agentVersion: text("agent_version"),
+    activeRole: text("active_role"),
+    credentialId: text("credential_id"),
+    scopes: text("scopes")
+      .array()
+      .notNull()
+      .default(sql`ARRAY[]::text[]`),
+    policyId: text("policy_id").notNull(),
+    policyVersion: text("policy_version").notNull(),
+    verdict: text("verdict").$type<ExecutionPolicyVerdict>().notNull(),
+    riskClass: text("risk_class").$type<ExecutionRiskClass>().notNull(),
+    approvalId: text("approval_id"),
+    approverId: text("approver_id"),
+    approvalExpiry: timestamp("approval_expiry", { withTimezone: true }),
+    actionDigest: text("action_digest").notNull(),
+    provider: text("provider").notNull(),
+    isolationClass: text("isolation_class").$type<IsolationClass>().notNull(),
+    imageDigest: text("image_digest"),
+    repoCommit: text("repo_commit"),
+    networkPolicyVersion: text("network_policy_version"),
+    requestPayloadHash: text("request_payload_hash"),
+    retrievalDocIds: text("retrieval_doc_ids")
+      .array()
+      .notNull()
+      .default(sql`ARRAY[]::text[]`),
+    toolOrCmd: text("tool_or_cmd").notNull(),
+    target: text("target"),
+    sanitizedArgsRef: text("sanitized_args_ref"),
+    exitCode: integer("exit_code"),
+    durationMs: integer("duration_ms"),
+    affectedResources: jsonb("affected_resources")
+      .$type<unknown[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    beforeAfterDigests: jsonb("before_after_digests").$type<Record<
+      string,
+      unknown
+    > | null>(),
+    producedArtifactVersions: text("produced_artifact_versions")
+      .array()
+      .notNull()
+      .default(sql`ARRAY[]::text[]`),
+    errorClass: text("error_class"),
+    status: text("status").notNull(),
+    terminationReason: text("termination_reason"),
+    credentialRevoked: text("credential_revoked")
+      .$type<ContainmentState>()
+      .notNull()
+      .default("unknown"),
+    sandboxDeleted: text("sandbox_deleted")
+      .$type<ContainmentState>()
+      .notNull()
+      .default("unknown"),
+    prevEventHash: text("prev_event_hash").notNull(),
+    eventHash: text("event_hash").notNull(),
+  },
+  (table) => [
+    uniqueIndex("idx_execution_audit_tenant_seq").on(
+      table.tenantId,
+      table.chainSeq,
+    ),
+    uniqueIndex("idx_execution_audit_tenant_nonce").on(
+      table.tenantId,
+      table.nonce,
+    ),
+    index("idx_execution_audit_tenant_time").on(
+      table.tenantId,
+      table.eventTime,
+    ),
+    index("idx_execution_audit_workspace_time").on(
+      table.workspaceId,
+      table.eventTime,
+    ),
+  ],
+);
+
+export const auditChainHead = pgTable("audit_chain_head", {
+  tenantId: text("tenant_id")
+    .primaryKey()
+    .references(() => user.id, { onDelete: "cascade" }),
+  headSeq: bigint("head_seq", { mode: "number" }).notNull().default(0),
+  headEventId: text("head_event_id").notNull(),
+  headEventHash: text("head_event_hash").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+});
+
+export const auditChainAnchor = pgTable(
+  "audit_chain_anchor",
+  {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    headSeq: bigint("head_seq", { mode: "number" }).notNull(),
+    headEventHash: text("head_event_hash").notNull(),
+    anchorTarget: text("anchor_target").notNull(),
+    anchorReceipt: jsonb("anchor_receipt")
+      .$type<Record<string, unknown>>()
+      .notNull(),
+    anchoredAt: timestamp("anchored_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index("idx_audit_chain_anchor_tenant_seq").on(
+      table.tenantId,
+      table.headSeq,
+    ),
+  ],
+);
+
+export type ExecutionAuditLog = typeof executionAuditLog.$inferSelect;
+export type AuditChainHead = typeof auditChainHead.$inferSelect;
+export type AuditChainAnchor = typeof auditChainAnchor.$inferSelect;
 export type Workspace = typeof workspace.$inferSelect;
 export type WorkspaceMemoryItem = typeof workspaceMemoryItem.$inferSelect;
 export type ArtifactLineageEdge = typeof artifactLineageEdge.$inferSelect;

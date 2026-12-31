@@ -34,7 +34,15 @@ import {
   createArtifact,
   getArtifactWithVersions,
 } from "@/lib/db/artifacts";
+import {
+  appendExecutionAuditEvent,
+  isAuditSchemaMissingError,
+} from "@/lib/db/audit";
 import { db } from "@/lib/db/client";
+import {
+  evaluateExecutionPolicy,
+  redactSecrets,
+} from "@/lib/execution/policy";
 import { getUserSandboxPreference } from "@/lib/db/queries";
 import { chat } from "@/lib/db/schema";
 import {
@@ -116,36 +124,110 @@ export async function resolveActiveSandboxTarget(
 async function execInSandbox(
   target: ActiveSandboxTarget,
   command: string,
+  audit?: {
+    readonly userId: string;
+    readonly eventName: "vfs.transfer_in" | "vfs.transfer_out";
+    readonly targetPath: string;
+  },
 ): Promise<{ readonly stdout: string; readonly stderr: string; readonly exitCode: number }> {
+  const isolationClass =
+    target.backend === "hyperv" ? "untrusted_windows" : "trusted_internal";
+  const decision = evaluateExecutionPolicy({
+    command: audit ? `${audit.eventName} ${audit.targetPath}` : command,
+    isolationClass,
+    target: audit?.targetPath ?? null,
+  });
+
+  if (decision.verdict === "deny") {
+    if (audit) {
+      await appendExecutionAuditEvent({
+        tenantId: audit.userId,
+        eventName: audit.eventName,
+        actorType: "human",
+        actorId: audit.userId,
+        policyId: decision.policyId,
+        policyVersion: decision.policyVersion,
+        verdict: "deny",
+        riskClass: decision.riskClass,
+        actionDigest: decision.actionDigest,
+        provider: target.backend,
+        isolationClass,
+        toolOrCmd: redactSecrets(`${audit.eventName} ${audit.targetPath}`),
+        target: audit.targetPath,
+        status: "denied",
+        terminationReason: decision.reason,
+        credentialRevoked: "confirmed",
+        sandboxDeleted: "confirmed",
+      }).catch((err) => {
+        if (!isAuditSchemaMissingError(err)) {
+          console.warn("Failed to append VFS audit receipt:", err);
+        }
+      });
+    }
+    throw new Error(decision.reason);
+  }
+
+  const started = Date.now();
+  let result: { readonly stdout: string; readonly stderr: string; readonly exitCode: number };
+
   if (target.backend === "hyperv") {
     const res = await mxcExecCommand(command, {
       sandboxId: target.sandboxId === "auto" ? undefined : target.sandboxId,
     });
-    return {
+    result = {
       stdout: res.stdout,
       stderr: res.stderr,
       exitCode: res.exitCode,
     };
+  } else {
+    try {
+      const { stdout, stderr } = await execFileAsync(
+        "docker",
+        ["exec", target.sandboxId, "sh", "-c", command],
+        { timeout: 25_000, maxBuffer: 20 * 1024 * 1024, windowsHide: true },
+      );
+      result = { stdout: stdout.trim(), stderr: stderr.trim(), exitCode: 0 };
+    } catch (error) {
+      const err = error as { code?: number; stdout?: string; stderr?: string; message?: string };
+      result = {
+        stdout: typeof err.stdout === "string" ? err.stdout.trim() : "",
+        stderr:
+          typeof err.stderr === "string" && err.stderr.trim()
+            ? err.stderr.trim()
+            : (err.message ?? "Docker exec failed"),
+        exitCode: typeof err.code === "number" ? err.code : 1,
+      };
+    }
   }
 
-  try {
-    const { stdout, stderr } = await execFileAsync(
-      "docker",
-      ["exec", target.sandboxId, "sh", "-c", command],
-      { timeout: 25_000, maxBuffer: 20 * 1024 * 1024, windowsHide: true },
-    );
-    return { stdout: stdout.trim(), stderr: stderr.trim(), exitCode: 0 };
-  } catch (error) {
-    const err = error as { code?: number; stdout?: string; stderr?: string; message?: string };
-    return {
-      stdout: typeof err.stdout === "string" ? err.stdout.trim() : "",
-      stderr:
-        typeof err.stderr === "string" && err.stderr.trim()
-          ? err.stderr.trim()
-          : (err.message ?? "Docker exec failed"),
-      exitCode: typeof err.code === "number" ? err.code : 1,
-    };
+  if (audit) {
+    await appendExecutionAuditEvent({
+      tenantId: audit.userId,
+      eventName: audit.eventName,
+      actorType: "human",
+      actorId: audit.userId,
+      policyId: decision.policyId,
+      policyVersion: decision.policyVersion,
+      verdict: "allow",
+      riskClass: "workspace_write",
+      actionDigest: decision.actionDigest,
+      provider: target.backend,
+      isolationClass,
+      toolOrCmd: redactSecrets(`${audit.eventName} ${audit.targetPath}`),
+      target: audit.targetPath,
+      exitCode: result.exitCode,
+      durationMs: Date.now() - started,
+      status: result.exitCode === 0 ? "succeeded" : "failed",
+      credentialRevoked: "confirmed",
+      sandboxDeleted: "unknown",
+    }).catch((err) => {
+      if (!isAuditSchemaMissingError(err)) {
+        console.warn("Failed to append VFS audit receipt:", err);
+      }
+    });
   }
+
+  return result;
 }
 
 export async function copyVfsToSandbox(params: {
@@ -249,7 +331,11 @@ export async function copyVfsToSandbox(params: {
         ? buildHypervWriteFileCommand(destCheck.path, base64)
         : buildPosixWriteFileCommand(destCheck.path, base64);
 
-    const execRes = await execInSandbox(target, cmd);
+    const execRes = await execInSandbox(target, cmd, {
+      userId: params.userId,
+      eventName: "vfs.transfer_out",
+      targetPath: destCheck.path,
+    });
     if (execRes.exitCode !== 0) {
       throw new Error(
         `Failed writing "${destCheck.path}" to ${target.backend}: ${execRes.stderr || `exit ${execRes.exitCode}`}`,
@@ -298,7 +384,11 @@ export async function copySandboxFileToVfs(params: {
       ? buildHypervReadFileCommand(srcCheck.path, MAX_IMPORT_FILE_BYTES)
       : buildPosixReadFileCommand(srcCheck.path, MAX_IMPORT_FILE_BYTES);
 
-  const execRes = await execInSandbox(target, readCmd);
+  const execRes = await execInSandbox(target, readCmd, {
+    userId: params.userId,
+    eventName: "vfs.transfer_in",
+    targetPath: srcCheck.path,
+  });
   if (execRes.exitCode !== 0) {
     throw new Error(
       `Failed reading "${srcCheck.path}" from ${target.backend}: ${execRes.stderr || `exit ${execRes.exitCode}`}`,
