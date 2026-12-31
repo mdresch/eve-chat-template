@@ -25,6 +25,7 @@ import {
   XIcon,
 } from "lucide-react";
 import { publishArtifactSnapshotAction } from "@/app/actions/jobs";
+import { ArtifactScorecardPill } from "@/components/assessment/scorecard-drawer";
 import {
   ArtifactDiffBar,
   ArtifactSemanticDiffDialog,
@@ -613,6 +614,11 @@ export function CanvasHost({
                     Stale
                   </Badge>
                 ) : null}
+                <ArtifactScorecardPill
+                  artifactId={activeArtifact.id}
+                  artifactTitle={activeArtifact.title}
+                  workspaceId={activeArtifact.workspaceId ?? null}
+                />
                 {activeArtifact.fileName ? (
                   <Link
                     className="hidden max-w-44 shrink-0 truncate rounded border border-border/60 bg-muted/40 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground xl:inline-flex"

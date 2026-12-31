@@ -13,6 +13,7 @@ import {
   PanelLeftIcon,
   PlusIcon,
   SearchIcon,
+  ShieldCheckIcon,
   Trash2Icon,
 } from "lucide-react";
 import Link from "next/link";
@@ -428,12 +429,14 @@ function SidebarNavLinksView({
 }) {
   const workspacesActive = Boolean(pathname?.startsWith("/workspaces"));
   const jobsActive = Boolean(pathname?.startsWith("/jobs"));
+  const assessmentsActive = Boolean(pathname?.startsWith("/assessments"));
   const templatesActive = pathname === "/templates";
   const libraryActive = pathname === "/library";
   const newSessionActive =
     activeChatId === null &&
     !workspacesActive &&
     !jobsActive &&
+    !assessmentsActive &&
     pathname !== "/templates" &&
     pathname !== "/library" &&
     pathname !== "/settings";
@@ -475,6 +478,17 @@ function SidebarNavLinksView({
       >
         <CalendarClockIcon className="size-4" />
         Jobs
+      </Link>
+      <Link
+        className={cn(
+          "flex h-8 items-center gap-2 rounded-md px-2 text-left text-sm transition-colors",
+          assessmentsActive ? activeRowClass : inactiveRowClass,
+        )}
+        href="/assessments"
+        onClick={() => onNavigate?.(null)}
+      >
+        <ShieldCheckIcon className="size-4" />
+        Assessments
       </Link>
       <Link
         className={cn(

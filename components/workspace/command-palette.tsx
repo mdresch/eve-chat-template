@@ -15,6 +15,7 @@ import {
   PlugIcon,
   PlusIcon,
   SettingsIcon,
+  ShieldCheckIcon,
 } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
@@ -378,6 +379,10 @@ export function GlobalCommandPalette({
           <CommandItem onSelect={() => run(() => router.push("/jobs"))}>
             <CalendarClockIcon />
             <span>Open Jobs, Schedules &amp; MCP Gateway</span>
+          </CommandItem>
+          <CommandItem onSelect={() => run(() => router.push("/assessments"))}>
+            <ShieldCheckIcon />
+            <span>Open Assessments &amp; Standards</span>
           </CommandItem>
           <CommandItem onSelect={() => run(() => router.push("/jobs?create=1"))}>
             <PlusIcon />
