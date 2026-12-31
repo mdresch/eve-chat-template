@@ -1,4 +1,5 @@
 import type { TemplateExecutionMetadata } from "../templates/execution.ts";
+import type { ComposerAttachment } from "./attachments.ts";
 
 const PENDING_CHAT_STORAGE_MAX_AGE_MS = 10 * 60 * 1000;
 const PENDING_CHAT_STORAGE_PREFIX = "eve-chat-pending:";
@@ -7,12 +8,14 @@ const PROVISIONAL_CHAT_ID_PREFIX = "new-";
 export type PendingChatEntry = {
   readonly pendingUserMessage: string;
   readonly templateMeta?: TemplateExecutionMetadata;
+  readonly attachments?: readonly ComposerAttachment[];
 };
 
 type StoredPendingChat = {
   readonly createdAt: number;
   readonly pendingUserMessage: string;
   readonly templateMeta?: TemplateExecutionMetadata;
+  readonly attachments?: readonly ComposerAttachment[];
   readonly version: 1;
 };
 
@@ -32,6 +35,7 @@ export function writePendingChatMessage(
   chatId: string,
   message: string,
   templateMeta?: TemplateExecutionMetadata,
+  attachments?: readonly ComposerAttachment[],
 ) {
   const pendingUserMessage = message.trim();
 
@@ -44,6 +48,7 @@ export function writePendingChatMessage(
       createdAt: Date.now(),
       pendingUserMessage,
       ...(templateMeta ? { templateMeta } : {}),
+      ...(attachments && attachments.length > 0 ? { attachments } : {}),
       version: 1,
     };
     window.sessionStorage.setItem(
@@ -82,9 +87,13 @@ export function readPendingChatEntry(chatId: string): PendingChatEntry | null {
       return null;
     }
 
-    return parsed.templateMeta
-      ? { pendingUserMessage, templateMeta: parsed.templateMeta }
-      : { pendingUserMessage };
+    return {
+      pendingUserMessage,
+      ...(parsed.templateMeta ? { templateMeta: parsed.templateMeta } : {}),
+      ...(Array.isArray(parsed.attachments) && parsed.attachments.length > 0
+        ? { attachments: parsed.attachments }
+        : {}),
+    };
   } catch {
     window.sessionStorage.removeItem(key);
     return null;

@@ -37,6 +37,17 @@ describe("lib/chat/prompt-queue", () => {
         toolCalls: [],
         followUps: [],
       },
+      attachments: [
+        {
+          id: "a1",
+          attachmentId: "att-1",
+          title: "Brief.pdf",
+          sizeBytes: 2_048_000,
+          pageOrRowCount: 12,
+          parseStatus: "ready",
+          source: "upload",
+        },
+      ],
     };
     const second: QueuedPrompt = { id: "q2", text: "Second prompt" };
 

@@ -55,6 +55,7 @@ import {
   type CanvasModeId,
   type CanvasZoneId,
 } from "@/lib/chat/home-canvas";
+import type { ComposerAttachment } from "@/lib/chat/attachments";
 import { getChatMessageLengthError } from "@/lib/chat/limits";
 import { createProvisionalChatId, writePendingChatMessage } from "@/lib/chat/provisional-chat";
 import type { SetupStatus } from "@/lib/chat/types";
@@ -107,6 +108,7 @@ export function HomeChatPage() {
     viewer,
   } = useChatShell();
   const [draft, setDraft] = useState("");
+  const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const [selectedModeId, setSelectedModeId] = useState<CanvasModeId | null>(null);
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -357,20 +359,32 @@ export function HomeChatPage() {
       }
       submittingRef.current = true;
       setSubmitting(true);
+      const sentAttachments = attachments.filter(
+        (item) => item.parseStatus !== "uploading" && item.parseStatus !== "failed",
+      );
       setDraft("");
+      setAttachments([]);
       lastPrefilledDraftRef.current = "";
       const provisionalChatId = createProvisionalChatId();
-      if (!writePendingChatMessage(provisionalChatId, message, templateMeta)) {
+      if (
+        !writePendingChatMessage(
+          provisionalChatId,
+          message,
+          templateMeta,
+          sentAttachments.length > 0 ? sentAttachments : undefined,
+        )
+      ) {
         submittingRef.current = false;
         setSubmitting(false);
         setDraft(message);
+        setAttachments(sentAttachments);
         setClientError("Failed to start chat.");
         return;
       }
       setActiveChatId(provisionalChatId);
       router.push(`/chat/${provisionalChatId}`, { scroll: false });
     },
-    [requestSignIn, router, setActiveChatId, setupReady, setupStatus, submitting, viewer],
+    [attachments, requestSignIn, router, setActiveChatId, setupReady, setupStatus, submitting, viewer],
   );
 
   if (pathname !== "/") return null;
@@ -764,14 +778,18 @@ export function HomeChatPage() {
 
         <div className="mx-auto w-full max-w-3xl shrink-0">
           <ChatComposer
+            attachments={attachments}
             autoFocus
+            blobUserId={viewer?.id ?? null}
             composerRef={composerRef}
             disabled={!setupReady}
             disabledReason={composerDisabledReason}
+            enableAttachments={canUseTemplates}
             enableTemplates={canUseTemplates}
             footerStart={<ComposerFooterControls setupStatus={setupStatus} />}
             isBusy={IDLE_CONTROLLER_STATUS.isBusy}
             isPreparing={submitting}
+            onAttachmentsChange={setAttachments}
             onChange={setDraft}
             onStop={() => {}}
             onSubmit={handleSubmit}

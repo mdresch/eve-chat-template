@@ -48,6 +48,7 @@
     "@upstash/agentkit-eve-extension": "^0.22.0",
     "@upstash/redis": "1.38.0",
     "@vercel/analytics": "2.0.1",
+    "@vercel/blob": "^3.0.1",
     "@vercel/connect": "2.10.0",
     "@vercel/speed-insights": "2.0.0",
     "ai": "^7.1.23",

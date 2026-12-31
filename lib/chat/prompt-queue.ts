@@ -1,9 +1,11 @@
 import type { TemplateExecutionMetadata } from "../templates/execution.ts";
+import type { ComposerAttachment } from "./attachments.ts";
 
 export type QueuedPrompt = {
   readonly id: string;
   readonly text: string;
   readonly templateMeta?: TemplateExecutionMetadata;
+  readonly attachments?: readonly ComposerAttachment[];
 };
 
 export function enqueuePrompt(

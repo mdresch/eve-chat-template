@@ -76,6 +76,10 @@ import {
 } from "@/lib/chat/sandbox";
 import type { ActiveChat, SetupStatus, Viewer } from "@/lib/chat/types";
 import {
+  buildAttachmentsClientContext,
+  type ComposerAttachment,
+} from "@/lib/chat/attachments";
+import {
   buildTemplateClientContext,
   type TemplateExecutionMetadata,
 } from "@/lib/templates/execution";
@@ -90,7 +94,10 @@ export type AgentChatController = {
   readonly sendMessage: (
     text: string,
     draftHandlers: DraftHandlers,
-    options?: { readonly templateMeta?: TemplateExecutionMetadata },
+    options?: {
+      readonly templateMeta?: TemplateExecutionMetadata;
+      readonly attachments?: readonly ComposerAttachment[];
+    },
   ) => Promise<void>;
   readonly stop: () => void;
 };
@@ -729,7 +736,10 @@ export function AgentChatSession({
     async (
       rawText: string,
       draftHandlers: DraftHandlers,
-      options?: { readonly templateMeta?: TemplateExecutionMetadata },
+      options?: {
+        readonly templateMeta?: TemplateExecutionMetadata;
+        readonly attachments?: readonly ComposerAttachment[];
+      },
     ) => {
       const trimmed = rawText.trim();
       if (!trimmed) {
@@ -814,6 +824,12 @@ export function AgentChatSession({
         ];
         if (canvasContext) {
           contextParts.push(buildCanvasClientContext(canvasContext));
+        }
+        const attachmentsContext = buildAttachmentsClientContext(
+          options?.attachments,
+        );
+        if (attachmentsContext) {
+          contextParts.push(attachmentsContext);
         }
         if (options?.templateMeta) {
           contextParts.push(buildTemplateClientContext(options.templateMeta));

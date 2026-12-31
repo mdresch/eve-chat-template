@@ -73,6 +73,7 @@ import {
   type WorkspaceArtifactKind,
   type WorkspaceArtifactWithVersionsDto,
 } from "@/lib/canvas/types";
+import type { ComposerAttachment } from "@/lib/chat/attachments";
 import {
   canDispatchQueuedPrompt,
   dequeuePrompt,
@@ -146,11 +147,15 @@ export function SessionChatPage({
   } = useChatShell();
   const [activeChat, setActiveChat] = useState<ActiveChat | null>(null);
   const [draft, setDraft] = useState("");
+  const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const [controllerReady, setControllerReady] = useState(false);
   const [controllerStatus, setControllerStatus] = useState(IDLE_CONTROLLER_STATUS);
   const [pendingUserMessage, setPendingUserMessage] = useState<string | null>(null);
   const [pendingTemplateMeta, setPendingTemplateMeta] = useState<
     TemplateExecutionMetadata | undefined
+  >(undefined);
+  const [pendingAttachments, setPendingAttachments] = useState<
+    readonly ComposerAttachment[] | undefined
   >(undefined);
   const [promptQueue, setPromptQueue] = useState<QueuedPrompt[]>([]);
   const [queuePausedReason, setQueuePausedReason] = useState<string | null>(null);
@@ -222,8 +227,10 @@ export function SessionChatPage({
     setControllerStatus(IDLE_CONTROLLER_STATUS);
     setActiveChat(null);
     setDraft("");
+    setAttachments([]);
     setPendingUserMessage(null);
     setPendingTemplateMeta(undefined);
+    setPendingAttachments(undefined);
     setPromptQueue([]);
     setQueuePausedReason(null);
     setIsDispatchingQueue(false);
@@ -329,6 +336,7 @@ export function SessionChatPage({
     if (restoredPendingEntry) {
       setPendingUserMessage((current) => current ?? restoredPendingEntry.pendingUserMessage);
       setPendingTemplateMeta((current) => current ?? restoredPendingEntry.templateMeta);
+      setPendingAttachments((current) => current ?? restoredPendingEntry.attachments);
       setClientError(null);
     }
   }, [chatId]);
@@ -345,10 +353,15 @@ export function SessionChatPage({
       return;
     }
 
-    const { pendingUserMessage: pendingMessage, templateMeta } = pendingEntry;
+    const {
+      pendingUserMessage: pendingMessage,
+      templateMeta,
+      attachments: entryAttachments,
+    } = pendingEntry;
 
     setPendingUserMessage((current) => current ?? pendingMessage);
     setPendingTemplateMeta((current) => current ?? templateMeta);
+    setPendingAttachments((current) => current ?? entryAttachments);
 
     if (provisionalCreateStartedRef.current.has(chatId)) {
       return;
@@ -365,7 +378,12 @@ export function SessionChatPage({
           return;
         }
 
-        writePendingChatMessage(created.id, pendingMessage, templateMeta);
+        writePendingChatMessage(
+          created.id,
+          pendingMessage,
+          templateMeta,
+          entryAttachments,
+        );
         clearPendingChatMessage(chatId);
         touchChat({ ...created, status: "generating" });
         setActiveChatId(created.id);
@@ -548,10 +566,18 @@ export function SessionChatPage({
         restoreDraft: (value) => {
           setPendingUserMessage(null);
           setPendingTemplateMeta(undefined);
+          setPendingAttachments(undefined);
           setDraft(value);
         },
       },
-      pendingTemplateMeta ? { templateMeta: pendingTemplateMeta } : undefined,
+      pendingTemplateMeta || pendingAttachments?.length
+        ? {
+            ...(pendingTemplateMeta ? { templateMeta: pendingTemplateMeta } : {}),
+            ...(pendingAttachments?.length
+              ? { attachments: pendingAttachments }
+              : {}),
+          }
+        : undefined,
     );
   }, [
     chatId,
@@ -559,6 +585,7 @@ export function SessionChatPage({
     controllerStatus.isBusy,
     controllerStatus.isDisabled,
     isLoadingChat,
+    pendingAttachments,
     pendingTemplateMeta,
     pendingUserMessage,
   ]);
@@ -606,8 +633,15 @@ export function SessionChatPage({
               setQueuePausedReason("last send failed — retry when ready");
             },
           },
-          nextItem.templateMeta
-            ? { templateMeta: nextItem.templateMeta }
+          nextItem.templateMeta || nextItem.attachments?.length
+            ? {
+                ...(nextItem.templateMeta
+                  ? { templateMeta: nextItem.templateMeta }
+                  : {}),
+                ...(nextItem.attachments?.length
+                  ? { attachments: nextItem.attachments }
+                  : {}),
+              }
             : undefined,
         );
       } finally {
@@ -1509,6 +1543,10 @@ export function SessionChatPage({
         return;
       }
 
+      const readyAttachments = attachments.filter(
+        (item) => item.parseStatus !== "uploading" && item.parseStatus !== "failed",
+      );
+
       if (
         controllerStatus.isBusy ||
         controllerStatus.isFinalizing ||
@@ -1521,9 +1559,11 @@ export function SessionChatPage({
           id: crypto.randomUUID(),
           text: trimmed,
           ...(templateMeta ? { templateMeta } : {}),
+          ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
         };
         setPromptQueue((prev) => enqueuePrompt(prev, queuedItem));
         setDraft("");
+        setAttachments([]);
         return;
       }
 
@@ -1539,13 +1579,29 @@ export function SessionChatPage({
       await controller.sendMessage(
         trimmed,
         {
-          clearDraft: () => setDraft(""),
-          restoreDraft: setDraft,
+          clearDraft: () => {
+            setDraft("");
+            setAttachments([]);
+          },
+          restoreDraft: (value) => {
+            setDraft(value);
+            if (readyAttachments.length > 0) {
+              setAttachments(readyAttachments);
+            }
+          },
         },
-        templateMeta ? { templateMeta } : undefined,
+        templateMeta || readyAttachments.length > 0
+          ? {
+              ...(templateMeta ? { templateMeta } : {}),
+              ...(readyAttachments.length > 0
+                ? { attachments: readyAttachments }
+                : {}),
+            }
+          : undefined,
       );
     },
     [
+      attachments,
       controllerStatus.isBusy,
       controllerStatus.isFinalizing,
       isDispatchingQueue,
@@ -1792,9 +1848,15 @@ export function SessionChatPage({
                 statusLabel={queueStatusLabel}
               />
               <ChatComposer
+                attachments={attachments}
+                blobUserId={viewer?.id ?? null}
+                chatId={isProvisionalChat ? null : chatId}
                 composerRef={composerRef}
                 disabled={composerDisabled}
                 disabledReason={composerDisabledReason}
+                enableAttachments={Boolean(
+                  viewer && setupStatus.appReady && !isLoadingChat,
+                )}
                 enableTemplates={Boolean(
                   viewer && setupStatus.appReady && !isLoadingChat,
                 )}
@@ -1802,6 +1864,7 @@ export function SessionChatPage({
                 isBusy={
                   controllerStatus.isBusy || Boolean(controllerStatus.isFinalizing)
                 }
+                onAttachmentsChange={setAttachments}
                 onChange={setDraft}
                 onStop={handleComposerStop}
                 onSubmit={handleComposerSubmit}

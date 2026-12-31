@@ -19,13 +19,17 @@ import type { VfsFileDto } from "@/lib/db/vfs";
 
 export function LibraryPickerDialog({
   chatId,
+  mode = "open",
+  onAttach,
   onOpenChange,
   onPicked,
   open,
 }: {
-  readonly chatId: string;
+  readonly chatId?: string;
+  readonly mode?: "open" | "attach";
+  readonly onAttach?: (file: VfsFileDto) => void;
   readonly onOpenChange: (open: boolean) => void;
-  readonly onPicked: (artifact: WorkspaceArtifactWithVersionsDto) => void;
+  readonly onPicked?: (artifact: WorkspaceArtifactWithVersionsDto) => void;
   readonly open: boolean;
 }) {
   const [files, setFiles] = useState<VfsFileDto[]>([]);
@@ -74,16 +78,25 @@ export function LibraryPickerDialog({
     );
   }, [files, query]);
 
-  const handlePick = async (file: VfsFileDto, mode: "copy" | "move") => {
+  const handlePick = async (file: VfsFileDto, actionMode: "copy" | "move") => {
+    if (mode === "attach") {
+      onAttach?.(file);
+      onOpenChange(false);
+      return;
+    }
+    if (!chatId) {
+      setError("Open a chat first to copy files into it.");
+      return;
+    }
     setBusyId(file.id);
     setError(null);
     try {
       const artifact = await attachLibraryArtifactToChatAction({
         artifactId: file.id,
         chatId,
-        mode,
+        mode: actionMode,
       });
-      onPicked(artifact);
+      onPicked?.(artifact);
       onOpenChange(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to open file.");
@@ -96,9 +109,13 @@ export function LibraryPickerDialog({
     <Dialog onOpenChange={onOpenChange} open={open}>
       <DialogContent className="max-h-[80vh] overflow-hidden sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>Open from Library</DialogTitle>
+          <DialogTitle>
+            {mode === "attach" ? "Attach from Library" : "Open from Library"}
+          </DialogTitle>
           <DialogDescription>
-            Attach or copy a virtual file from your Postgres Library into this chat.
+            {mode === "attach"
+              ? "Reference a virtual file from your Postgres Library in this message without copying it."
+              : "Attach or copy a virtual file from your Postgres Library into this chat."}
           </DialogDescription>
         </DialogHeader>
 
@@ -145,24 +162,38 @@ export function LibraryPickerDialog({
                     </p>
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
-                    <Button
-                      disabled={isBusy}
-                      onClick={() => void handlePick(file, "copy")}
-                      size="xs"
-                      type="button"
-                      variant="secondary"
-                    >
-                      Copy
-                    </Button>
-                    <Button
-                      disabled={isBusy}
-                      onClick={() => void handlePick(file, "move")}
-                      size="xs"
-                      type="button"
-                      variant="outline"
-                    >
-                      Attach
-                    </Button>
+                    {mode === "attach" ? (
+                      <Button
+                        disabled={isBusy}
+                        onClick={() => void handlePick(file, "move")}
+                        size="xs"
+                        type="button"
+                        variant="secondary"
+                      >
+                        Attach
+                      </Button>
+                    ) : (
+                      <>
+                        <Button
+                          disabled={isBusy}
+                          onClick={() => void handlePick(file, "copy")}
+                          size="xs"
+                          type="button"
+                          variant="secondary"
+                        >
+                          Copy
+                        </Button>
+                        <Button
+                          disabled={isBusy}
+                          onClick={() => void handlePick(file, "move")}
+                          size="xs"
+                          type="button"
+                          variant="outline"
+                        >
+                          Attach
+                        </Button>
+                      </>
+                    )}
                   </div>
                 </div>
               );

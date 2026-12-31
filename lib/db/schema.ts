@@ -23,6 +23,8 @@ import type {
   ArtifactLineageRelationType,
   ArtifactStaleReason,
 } from "../canvas/lineage";
+import type { ChunkProvenanceMetadata } from "../attachments/chunking";
+import type { AttachmentParseStatus } from "../chat/attachments";
 import type {
   WorkspaceChatVisibility,
   WorkspaceMemoryKind,
@@ -713,6 +715,107 @@ export const auditChainAnchor = pgTable(
   ],
 );
 
+export const workspaceAttachment = pgTable(
+  "workspace_attachment",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    workspaceId: text("workspace_id").references(() => workspace.id, {
+      onDelete: "set null",
+    }),
+    chatId: text("chat_id").references(() => chat.id, { onDelete: "set null" }),
+    folderPath: text("folder_path").notNull().default("/attachments"),
+    artifactId: text("artifact_id").references(() => workspaceArtifact.id, {
+      onDelete: "set null",
+    }),
+    storageProvider: text("storage_provider").notNull().default("vercel-blob"),
+    blobPathname: text("blob_pathname").notNull(),
+    blobUrl: text("blob_url"),
+    filename: text("filename").notNull(),
+    mimeType: text("mime_type").notNull(),
+    sizeBytes: bigint("size_bytes", { mode: "number" }).notNull(),
+    sha256: text("sha256"),
+    parseStatus: text("parse_status")
+      .$type<AttachmentParseStatus>()
+      .notNull()
+      .default("pending"),
+    pageOrRowCount: integer("page_or_row_count"),
+    parserName: text("parser_name"),
+    extractedPreview: text("extracted_preview"),
+    errorSummary: text("error_summary"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index("idx_workspace_attachment_user_created").on(
+      table.userId,
+      table.createdAt,
+    ),
+    index("idx_workspace_attachment_workspace_created").on(
+      table.workspaceId,
+      table.createdAt,
+    ),
+  ],
+);
+
+export const workspaceChunk = pgTable(
+  "workspace_chunk",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    workspaceId: text("workspace_id").references(() => workspace.id, {
+      onDelete: "set null",
+    }),
+    attachmentId: text("attachment_id").references(
+      () => workspaceAttachment.id,
+      { onDelete: "cascade" },
+    ),
+    artifactId: text("artifact_id").references(() => workspaceArtifact.id, {
+      onDelete: "cascade",
+    }),
+    versionId: text("version_id").references(
+      () => workspaceArtifactVersion.id,
+      { onDelete: "set null" },
+    ),
+    ordinal: integer("ordinal").notNull(),
+    content: text("content").notNull(),
+    tokenCount: integer("token_count").notNull().default(0),
+    structuredData: jsonb("structured_data").$type<Record<
+      string,
+      unknown
+    > | null>(),
+    metadata: jsonb("metadata")
+      .$type<ChunkProvenanceMetadata>()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+    embedding: jsonb("embedding").$type<number[] | null>(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index("idx_workspace_chunk_user_attachment_ordinal").on(
+      table.userId,
+      table.attachmentId,
+      table.ordinal,
+    ),
+    index("idx_workspace_chunk_user_workspace").on(
+      table.userId,
+      table.workspaceId,
+    ),
+  ],
+);
+
+export type WorkspaceAttachment = typeof workspaceAttachment.$inferSelect;
+export type WorkspaceChunk = typeof workspaceChunk.$inferSelect;
 export type ExecutionAuditLog = typeof executionAuditLog.$inferSelect;
 export type AuditChainHead = typeof auditChainHead.$inferSelect;
 export type AuditChainAnchor = typeof auditChainAnchor.$inferSelect;

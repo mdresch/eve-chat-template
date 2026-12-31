@@ -78,6 +78,13 @@
       "when": 1798881600000,
       "tag": "0010_execution_audit_log",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1798968000000,
+      "tag": "0011_attachments_and_chunks",
+      "breakpoints": true
     }
   ]
 }

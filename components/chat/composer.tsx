@@ -1,18 +1,28 @@
 "use client";
 
+import { upload } from "@vercel/blob/client";
 import {
+  AlertTriangleIcon,
   ArrowUpIcon,
+  FileTextIcon,
+  FolderOpenIcon,
   LayoutTemplateIcon,
   Loader2Icon,
+  PaperclipIcon,
   SquareIcon,
+  UploadIcon,
+  XIcon,
 } from "lucide-react";
 import {
   useCallback,
   useEffect,
   useId,
   useImperativeHandle,
+  useMemo,
   useRef,
   useState,
+  type ClipboardEvent,
+  type DragEvent,
   type FormEvent,
   type KeyboardEvent,
   type ReactNode,
@@ -22,13 +32,31 @@ import {
   TemplatePicker,
   type TemplatePickerHandle,
 } from "@/components/chat/template-picker";
+import { LibraryPickerDialog } from "@/components/library/library-picker-dialog";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import {
+  LARGE_PASTE_THRESHOLD_CHARS,
+  MAX_ATTACHMENTS_PER_MESSAGE,
+  MAX_BLOB_UPLOAD_BYTES,
+  buildTenantBlobPathname,
+  dedupeAttachments,
+  formatAttachmentSize,
+  isAllowedAttachmentMimeType,
+  type ComposerAttachment,
+} from "@/lib/chat/attachments";
 import {
   CHAT_MESSAGE_COUNTER_THRESHOLD_RATIO,
   getChatMessageLength,
   MAX_CHAT_MESSAGE_CHARS,
 } from "@/lib/chat/limits";
+import type { VfsFileDto } from "@/lib/db/vfs";
 import type { TemplateExecutionMetadata } from "@/lib/templates/execution";
 import type { ChatTemplateWithVersionsDto } from "@/lib/templates/types";
 import { cn } from "@/lib/utils";
@@ -39,16 +67,21 @@ export type ChatComposerHandle = {
 };
 
 export function ChatComposer({
+  attachments = [],
   autoFocus = true,
+  blobUserId,
+  chatId,
   className,
   composerRef,
   disabled = false,
   disabledReason,
+  enableAttachments = false,
   enableTemplates = false,
   footerStart,
   isBusy = false,
   isPreparing = false,
   maxLength = MAX_CHAT_MESSAGE_CHARS,
+  onAttachmentsChange,
   onChange,
   onStop,
   onSubmit,
@@ -57,17 +90,23 @@ export function ChatComposer({
   requestedTemplate,
   templateContext,
   value,
+  workspaceId,
 }: {
+  readonly attachments?: readonly ComposerAttachment[];
   readonly autoFocus?: boolean;
+  readonly blobUserId?: string | null;
+  readonly chatId?: string | null;
   readonly className?: string;
   readonly composerRef?: Ref<ChatComposerHandle>;
   readonly disabled?: boolean;
   readonly disabledReason?: string;
+  readonly enableAttachments?: boolean;
   readonly enableTemplates?: boolean;
   readonly footerStart?: ReactNode;
   readonly isBusy?: boolean;
   readonly isPreparing?: boolean;
   readonly maxLength?: number;
+  readonly onAttachmentsChange?: (next: ComposerAttachment[]) => void;
   readonly onChange: (value: string) => void;
   readonly onStop?: () => void;
   readonly onSubmit: (value: string) => void | Promise<void>;
@@ -82,13 +121,24 @@ export function ChatComposer({
   } | null;
   readonly templateContext?: Record<string, unknown>;
   readonly value: string;
+  readonly workspaceId?: string | null;
 }) {
   const composerId = useId();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const pickerRef = useRef<TemplatePickerHandle>(null);
   const openedBySlashRef = useRef(false);
+  const attachmentsRef = useRef<readonly ComposerAttachment[]>(attachments);
+  attachmentsRef.current = attachments;
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerSearch, setPickerSearch] = useState("");
+  const [libraryAttachOpen, setLibraryAttachOpen] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const [attachmentNotice, setAttachmentNotice] = useState<string | null>(null);
+  const [pendingLargePaste, setPendingLargePaste] = useState<string | null>(null);
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const [mentionFiles, setMentionFiles] = useState<VfsFileDto[]>([]);
+  const [mentionLoading, setMentionLoading] = useState(false);
   const textareaDisabled = disabled || isPreparing;
   const trimmedValue = value.trim();
   const charCount = getChatMessageLength(trimmedValue);
@@ -96,6 +146,242 @@ export function ChatComposer({
   const showCharCounter =
     charCount >= Math.floor(maxLength * CHAT_MESSAGE_COUNTER_THRESHOLD_RATIO);
   const effectivePlaceholder = isBusy ? "Queue a prompt while eve is replying..." : placeholder;
+
+  const updateAttachments = useCallback(
+    (updater: (prev: readonly ComposerAttachment[]) => ComposerAttachment[]) => {
+      const next = dedupeAttachments(updater(attachmentsRef.current));
+      attachmentsRef.current = next;
+      onAttachmentsChange?.(next);
+    },
+    [onAttachmentsChange],
+  );
+
+  const uploadSingleFile = useCallback(
+    async (file: File, source: "upload" | "paste" = "upload") => {
+      if (!onAttachmentsChange) return;
+      if (attachmentsRef.current.length >= MAX_ATTACHMENTS_PER_MESSAGE) {
+        setAttachmentNotice(
+          `Maximum of ${MAX_ATTACHMENTS_PER_MESSAGE} attachments per message.`,
+        );
+        return;
+      }
+      if (file.size > MAX_BLOB_UPLOAD_BYTES) {
+        setAttachmentNotice(
+          `"${file.name}" exceeds the ${formatAttachmentSize(MAX_BLOB_UPLOAD_BYTES)} upload limit.`,
+        );
+        return;
+      }
+      const mimeType = file.type || "application/octet-stream";
+      if (!isAllowedAttachmentMimeType(mimeType, file.name)) {
+        setAttachmentNotice(`"${file.name}" uses an unsupported file type.`);
+        return;
+      }
+      if (!blobUserId) {
+        setAttachmentNotice("Sign in to upload file attachments.");
+        return;
+      }
+
+      setAttachmentNotice(null);
+      const localId = crypto.randomUUID();
+      const pathname = buildTenantBlobPathname(
+        blobUserId,
+        workspaceId ?? null,
+        file.name,
+        localId.slice(0, 12),
+      );
+
+      updateAttachments((prev) => [
+        ...prev,
+        {
+          id: localId,
+          title: file.name,
+          mimeType,
+          sizeBytes: file.size,
+          parseStatus: "uploading",
+          source,
+          blobPathname: pathname,
+        },
+      ]);
+
+      try {
+        const blob = await upload(pathname, file, {
+          access: "private",
+          handleUploadUrl: "/api/attachments/upload",
+          multipart: file.size > 4 * 1024 * 1024,
+          clientPayload: JSON.stringify({
+            mimeType,
+            filename: file.name,
+          }),
+        });
+
+        updateAttachments((prev) =>
+          prev.map((item) =>
+            item.id === localId ? { ...item, parseStatus: "processing" } : item,
+          ),
+        );
+
+        const completeRes = await fetch("/api/attachments/complete", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            blobPathname: blob.pathname,
+            blobUrl: blob.url,
+            filename: file.name,
+            mimeType,
+            sizeBytes: file.size,
+            workspaceId: workspaceId ?? null,
+            chatId: chatId ?? null,
+          }),
+        });
+
+        if (!completeRes.ok) {
+          const errBody = (await completeRes.json().catch(() => ({}))) as {
+            error?: string;
+          };
+          throw new Error(errBody.error || `HTTP ${completeRes.status}`);
+        }
+
+        const { attachment } = (await completeRes.json()) as {
+          attachment: {
+            id: string;
+            filename: string;
+            mimeType: string;
+            sizeBytes: number;
+            pageOrRowCount: number | null;
+            parseStatus: ComposerAttachment["parseStatus"];
+            extractedPreview: string | null;
+            errorSummary: string | null;
+            blobPathname: string;
+          };
+        };
+
+        updateAttachments((prev) =>
+          prev.map((item) =>
+            item.id === localId
+              ? {
+                  ...item,
+                  attachmentId: attachment.id,
+                  title: attachment.filename,
+                  mimeType: attachment.mimeType,
+                  sizeBytes: attachment.sizeBytes,
+                  pageOrRowCount: attachment.pageOrRowCount,
+                  parseStatus: attachment.parseStatus,
+                  blobPathname: attachment.blobPathname,
+                  preview: attachment.extractedPreview ?? undefined,
+                  error: attachment.errorSummary ?? undefined,
+                }
+              : item,
+          ),
+        );
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : "Upload failed.";
+        updateAttachments((prev) =>
+          prev.map((item) =>
+            item.id === localId
+              ? { ...item, parseStatus: "failed", error: message }
+              : item,
+          ),
+        );
+      }
+    },
+    [blobUserId, chatId, onAttachmentsChange, updateAttachments, workspaceId],
+  );
+
+  const handleAttachLibraryFile = useCallback(
+    (file: VfsFileDto) => {
+      updateAttachments((prev) => [
+        ...prev,
+        {
+          id: `lib-${file.id}`,
+          artifactId: file.id,
+          fullPath: file.fullPath,
+          title: file.title,
+          kind: file.kind,
+          versionNumber: file.versionNumber,
+          parseStatus: "ready",
+          source: "library",
+        },
+      ]);
+      window.requestAnimationFrame(() => {
+        textareaRef.current?.focus({ preventScroll: true });
+      });
+    },
+    [updateAttachments],
+  );
+
+  const handleFilesSelected = useCallback(
+    (fileList: FileList | null) => {
+      if (!fileList || fileList.length === 0) return;
+      for (const file of Array.from(fileList)) {
+        void uploadSingleFile(file, "upload");
+      }
+    },
+    [uploadSingleFile],
+  );
+
+  const handleDrop = useCallback(
+    (event: DragEvent<HTMLFormElement>) => {
+      if (!enableAttachments || textareaDisabled) return;
+      if (event.dataTransfer.files && event.dataTransfer.files.length > 0) {
+        event.preventDefault();
+        setIsDragOver(false);
+        handleFilesSelected(event.dataTransfer.files);
+      } else {
+        setIsDragOver(false);
+      }
+    },
+    [enableAttachments, handleFilesSelected, textareaDisabled],
+  );
+
+  const handlePaste = useCallback(
+    (event: ClipboardEvent<HTMLTextAreaElement>) => {
+      if (!enableAttachments || textareaDisabled) return;
+      const pasted = event.clipboardData.getData("text/plain");
+      if (pasted.length > LARGE_PASTE_THRESHOLD_CHARS) {
+        setPendingLargePaste(pasted);
+      }
+    },
+    [enableAttachments, textareaDisabled],
+  );
+
+  useEffect(() => {
+    if (mentionQuery === null || !enableAttachments) return;
+    let cancelled = false;
+    setMentionLoading(true);
+    void (async () => {
+      try {
+        const res = await fetch("/api/library?recursive=true");
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as { files?: VfsFileDto[] };
+        if (!cancelled) {
+          setMentionFiles(data.files ?? []);
+        }
+      } catch {
+        // Ignore transient mention lookup failure.
+      } finally {
+        if (!cancelled) {
+          setMentionLoading(false);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [enableAttachments, mentionQuery]);
+
+  const filteredMentions = useMemo(() => {
+    if (mentionQuery === null) return [];
+    const q = mentionQuery.toLowerCase();
+    return mentionFiles
+      .filter(
+        (file) =>
+          !q ||
+          file.title.toLowerCase().includes(q) ||
+          file.fullPath.toLowerCase().includes(q),
+      )
+      .slice(0, 6);
+  }, [mentionFiles, mentionQuery]);
 
   useImperativeHandle(
     composerRef,
@@ -116,6 +402,14 @@ export function ChatComposer({
   const handleValueChange = useCallback(
     (nextValue: string) => {
       onChange(nextValue);
+      if (enableAttachments) {
+        const mentionMatch = nextValue.match(/(?:^|\s)@([^\s@]{0,40})$/);
+        if (mentionMatch) {
+          setMentionQuery(mentionMatch[1] ?? "");
+        } else {
+          setMentionQuery(null);
+        }
+      }
       if (!enableTemplates) {
         return;
       }
@@ -129,7 +423,7 @@ export function ChatComposer({
         setPickerSearch("");
       }
     },
-    [enableTemplates, onChange],
+    [enableAttachments, enableTemplates, onChange],
   );
 
   const handleTemplateInsert = useCallback(
@@ -232,11 +526,190 @@ export function ChatComposer({
     <form
       className={cn(
         "relative min-w-0 rounded-[14px] border border-border/80 bg-card/95 shadow-sm transition-colors focus-within:border-border focus-within:ring-[1px] focus-within:ring-foreground/5 dark:bg-muted/45 dark:focus-within:ring-white/5",
+        isDragOver && "border-foreground/50 ring-2 ring-foreground/10",
         className,
       )}
       data-chat-composer
+      onDragLeave={() => setIsDragOver(false)}
+      onDragOver={(event) => {
+        if (!enableAttachments || textareaDisabled) return;
+        if (event.dataTransfer.types.includes("Files")) {
+          event.preventDefault();
+          setIsDragOver(true);
+        }
+      }}
+      onDrop={handleDrop}
       onSubmit={handleSubmit}
     >
+      {enableAttachments ? (
+        <>
+          <input
+            aria-hidden="true"
+            className="hidden"
+            multiple
+            onChange={(event) => {
+              handleFilesSelected(event.target.files);
+              event.target.value = "";
+            }}
+            ref={fileInputRef}
+            tabIndex={-1}
+            type="file"
+          />
+          <LibraryPickerDialog
+            mode="attach"
+            onAttach={handleAttachLibraryFile}
+            onOpenChange={setLibraryAttachOpen}
+            open={libraryAttachOpen}
+          />
+        </>
+      ) : null}
+      {mentionQuery !== null && enableAttachments ? (
+        <div className="absolute right-2 bottom-full left-2 z-30 mb-1.5 max-h-56 overflow-y-auto rounded-lg border border-border bg-popover p-1 shadow-md">
+          <div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+            Mention Library artifact
+          </div>
+          {mentionLoading ? (
+            <div className="flex items-center gap-2 px-2 py-2 text-xs text-muted-foreground">
+              <Loader2Icon className="size-3.5 animate-spin" /> Loading Library…
+            </div>
+          ) : filteredMentions.length === 0 ? (
+            <div className="px-2 py-2 text-xs text-muted-foreground">
+              No matching artifacts.
+            </div>
+          ) : (
+            filteredMentions.map((file) => (
+              <button
+                className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-muted"
+                key={file.id}
+                onClick={() => {
+                  handleAttachLibraryFile(file);
+                  onChange(value.replace(/(?:^|\s)@([^\s@]{0,40})$/, " ").trimStart());
+                  setMentionQuery(null);
+                }}
+                type="button"
+              >
+                <span className="truncate font-medium">{file.title}</span>
+                <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+                  {file.fullPath}
+                </span>
+              </button>
+            ))
+          )}
+        </div>
+      ) : null}
+      {attachments.length > 0 ? (
+        <div className="flex flex-wrap gap-1.5 px-3 pt-2.5 sm:px-4">
+          {attachments.map((att) => {
+            const sizeLabel = formatAttachmentSize(att.sizeBytes);
+            const statusText =
+              att.parseStatus === "uploading"
+                ? "Uploading"
+                : att.parseStatus === "processing"
+                  ? "Parsing"
+                  : att.parseStatus === "truncated"
+                    ? "Truncated"
+                    : att.parseStatus === "failed"
+                      ? "Failed"
+                      : att.parseStatus === "pending"
+                        ? "Stored"
+                        : null;
+            return (
+              <div
+                className={cn(
+                  "flex max-w-full items-center gap-1.5 rounded-md border px-2 py-1 text-[11px]",
+                  att.parseStatus === "failed"
+                    ? "border-destructive/40 bg-destructive/5 text-destructive"
+                    : att.parseStatus === "truncated"
+                      ? "border-amber-500/40 bg-amber-500/5 text-amber-700 dark:text-amber-300"
+                      : "border-border/70 bg-muted/40 text-foreground",
+                )}
+                key={att.id}
+                title={att.error ?? att.fullPath ?? att.title}
+              >
+                {att.parseStatus === "uploading" ||
+                att.parseStatus === "processing" ? (
+                  <Loader2Icon className="size-3 shrink-0 animate-spin text-muted-foreground" />
+                ) : att.parseStatus === "truncated" ||
+                  att.parseStatus === "failed" ? (
+                  <AlertTriangleIcon className="size-3 shrink-0" />
+                ) : (
+                  <FileTextIcon className="size-3 shrink-0 text-muted-foreground" />
+                )}
+                <span className="max-w-[160px] truncate font-medium">
+                  {att.title}
+                </span>
+                {sizeLabel ? (
+                  <span className="shrink-0 tabular-nums text-muted-foreground">
+                    {sizeLabel}
+                  </span>
+                ) : null}
+                {typeof att.pageOrRowCount === "number" ? (
+                  <span className="shrink-0 tabular-nums text-muted-foreground">
+                    {att.pageOrRowCount}p/r
+                  </span>
+                ) : null}
+                {statusText ? (
+                  <span className="shrink-0 rounded bg-background/70 px-1 text-[10px]">
+                    {statusText}
+                  </span>
+                ) : null}
+                <button
+                  aria-label={`Remove ${att.title}`}
+                  className="ml-0.5 shrink-0 cursor-pointer text-muted-foreground hover:text-foreground"
+                  onClick={() =>
+                    updateAttachments((prev) =>
+                      prev.filter((item) => item.id !== att.id),
+                    )
+                  }
+                  type="button"
+                >
+                  <XIcon className="size-3" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+      {pendingLargePaste ? (
+        <div className="mx-3 mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/80 bg-muted/40 px-2.5 py-1.5 text-[11px] sm:mx-4">
+          <span className="text-muted-foreground">
+            Large paste ({pendingLargePaste.length.toLocaleString()} chars)
+          </span>
+          <div className="flex items-center gap-1.5">
+            <Button
+              onClick={() => {
+                const text = pendingLargePaste;
+                setPendingLargePaste(null);
+                onChange(value.replace(text, "").trim());
+                const file = new File(
+                  [text],
+                  `pasted-context-${Date.now()}.md`,
+                  { type: "text/markdown" },
+                );
+                void uploadSingleFile(file, "paste");
+              }}
+              size="xs"
+              type="button"
+              variant="secondary"
+            >
+              Save as attachment
+            </Button>
+            <Button
+              onClick={() => setPendingLargePaste(null)}
+              size="xs"
+              type="button"
+              variant="ghost"
+            >
+              Keep inline
+            </Button>
+          </div>
+        </div>
+      ) : null}
+      {attachmentNotice ? (
+        <p className="px-3 pt-1.5 text-[11px] text-amber-600 sm:px-4 dark:text-amber-400">
+          {attachmentNotice}
+        </p>
+      ) : null}
       {enableTemplates ? (
         <TemplatePicker
           onClearSlashTrigger={() => {
@@ -273,6 +746,7 @@ export function ChatComposer({
         id={composerId}
         onChange={(event) => handleValueChange(event.target.value)}
         onKeyDown={handleKeyDown}
+        onPaste={handlePaste}
         placeholder={effectivePlaceholder}
         ref={textareaRef}
         rows={2}
@@ -288,6 +762,41 @@ export function ChatComposer({
       ) : null}
       <div className="flex min-h-9 items-center justify-between gap-2 px-3 pt-1 pb-2 sm:gap-3 sm:px-4">
         <div className="-ml-2 flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+          {enableAttachments ? (
+            <DropdownMenu>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      aria-label="Attach files or Library artifacts"
+                      className="size-7 shrink-0 text-muted-foreground hover:text-foreground"
+                      disabled={textareaDisabled}
+                      size="icon-xs"
+                      type="button"
+                      variant="ghost"
+                    >
+                      <PaperclipIcon className="size-3.5" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                </TooltipTrigger>
+                <TooltipContent side="top">Attach (or type @)</TooltipContent>
+              </Tooltip>
+              <DropdownMenuContent align="start" side="top">
+                <DropdownMenuItem
+                  onSelect={() => fileInputRef.current?.click()}
+                >
+                  <UploadIcon className="mr-2 size-3.5" />
+                  Upload files (up to 50 MB)
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onSelect={() => setLibraryAttachOpen(true)}
+                >
+                  <FolderOpenIcon className="mr-2 size-3.5" />
+                  Attach from Library
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : null}
           {enableTemplates ? (
             <Tooltip>
               <TooltipTrigger asChild>
