@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, sql } from "drizzle-orm";
 import {
+  computeContentHash,
+  type ArtifactActorType,
+} from "@/lib/canvas/lineage";
+import {
   isValidArtifactContent,
   type WorkspaceArtifactAuthor,
   type WorkspaceArtifactContent,
@@ -37,7 +41,9 @@ export function isArtifactSchemaMissingError(error: unknown): boolean {
     /relation "(?:workspace_artifact|workspace_artifact_version|workspace_folder)" does not exist/i.test(
       message,
     ) ||
-    /column "(?:folder_path|file_name|starred|tags)" does not exist/i.test(message)
+    /column "(?:folder_path|file_name|starred|tags|workspace_id|is_stale|stale_reason|source_chat_id|source_turn_id|source_tool_call_id|run_id|actor_type|actor_id|content_hash|inputs_hash|schema_version)" does not exist/i.test(
+      message,
+    )
   ) {
     return true;
   }
@@ -57,6 +63,15 @@ function toVersionDto(
     author: row.author,
     content: row.content,
     summary: row.summary ?? null,
+    sourceChatId: row.sourceChatId ?? null,
+    sourceTurnId: row.sourceTurnId ?? null,
+    sourceToolCallId: row.sourceToolCallId ?? null,
+    runId: row.runId ?? null,
+    actorType: row.actorType,
+    actorId: row.actorId ?? null,
+    contentHash: row.contentHash ?? null,
+    inputsHash: row.inputsHash ?? null,
+    schemaVersion: row.schemaVersion,
     createdAt: row.createdAt.toISOString(),
   };
 }
@@ -68,6 +83,7 @@ function toArtifactDto(
   return {
     id: row.id,
     chatId: row.chatId ?? null,
+    workspaceId: row.workspaceId ?? null,
     userId: row.userId,
     kind: row.kind,
     title: row.title,
@@ -76,11 +92,24 @@ function toArtifactDto(
     starred: Boolean(row.starred),
     tags: Array.isArray(row.tags) ? row.tags : [],
     activeVersionId: row.activeVersionId ?? null,
+    isStale: Boolean(row.isStale),
+    staleReason: row.staleReason ?? null,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     versions: versions.map(toVersionDto),
   };
 }
+
+export type ArtifactVersionProvenanceInput = {
+  readonly sourceChatId?: string | null;
+  readonly sourceTurnId?: string | null;
+  readonly sourceToolCallId?: string | null;
+  readonly runId?: string | null;
+  readonly actorType?: ArtifactActorType;
+  readonly actorId?: string | null;
+  readonly inputsHash?: string | null;
+  readonly schemaVersion?: number;
+};
 
 async function assertChatOwned(userId: string, chatId: string): Promise<void> {
   const [owned] = await db
@@ -239,6 +268,7 @@ export async function createArtifact(
   userId: string,
   input: {
     readonly chatId?: string | null;
+    readonly workspaceId?: string | null;
     readonly kind: WorkspaceArtifactKind;
     readonly title: string;
     readonly content: WorkspaceArtifactContent;
@@ -248,6 +278,7 @@ export async function createArtifact(
     readonly fileName?: string;
     readonly starred?: boolean;
     readonly tags?: readonly string[];
+    readonly provenance?: ArtifactVersionProvenanceInput;
   },
 ): Promise<WorkspaceArtifactWithVersionsDto> {
   if (input.chatId) {
@@ -295,12 +326,15 @@ export async function createArtifact(
 
   const artifactId = randomUUID();
   const versionId = randomUUID();
+  const author = input.author ?? "user";
+  const contentHash = computeContentHash(input.content);
 
   const [createdArtifact] = await db
     .insert(workspaceArtifact)
     .values({
       id: artifactId,
       chatId: input.chatId ?? null,
+      workspaceId: input.workspaceId ?? null,
       userId,
       kind: input.kind,
       title: safeTitle,
@@ -322,9 +356,20 @@ export async function createArtifact(
       id: versionId,
       artifactId,
       versionNumber: 1,
-      author: input.author ?? "user",
+      author,
       content: input.content,
       summary: input.summary?.trim() || "Initial version",
+      sourceChatId: input.provenance?.sourceChatId ?? input.chatId ?? null,
+      sourceTurnId: input.provenance?.sourceTurnId ?? null,
+      sourceToolCallId: input.provenance?.sourceToolCallId ?? null,
+      runId: input.provenance?.runId ?? null,
+      actorType:
+        input.provenance?.actorType ?? (author === "eve" ? "agent" : "human"),
+      actorId:
+        input.provenance?.actorId ?? (author === "eve" ? "eve" : userId),
+      contentHash,
+      inputsHash: input.provenance?.inputsHash ?? null,
+      schemaVersion: input.provenance?.schemaVersion ?? 1,
     })
     .returning();
 
@@ -382,11 +427,13 @@ export async function saveWorkingArtifactVersion(
 
   let nextActiveVersionId = artifact.activeVersionId;
 
+  const contentHash = computeContentHash(input.content);
   if (activeVersion && activeVersion.author === "user") {
     await db
       .update(workspaceArtifactVersion)
       .set({
         content: input.content,
+        contentHash,
         ...(input.summary !== undefined
           ? { summary: input.summary?.trim() || activeVersion.summary }
           : {}),
@@ -408,6 +455,10 @@ export async function saveWorkingArtifactVersion(
       author: "user",
       content: input.content,
       summary: input.summary?.trim() || "Manual edit",
+      sourceChatId: artifact.chatId ?? null,
+      actorType: "human",
+      actorId: userId,
+      contentHash,
     });
     nextActiveVersionId = newVersionId;
   }
@@ -439,6 +490,7 @@ export async function checkpointArtifactVersion(
     readonly author: WorkspaceArtifactAuthor;
     readonly title?: string;
     readonly summary?: string | null;
+    readonly provenance?: ArtifactVersionProvenanceInput;
   },
 ): Promise<WorkspaceArtifactWithVersionsDto> {
   const [artifact] = await db
@@ -470,6 +522,7 @@ export async function checkpointArtifactVersion(
     .limit(1);
 
   const newVersionId = randomUUID();
+  const contentHash = computeContentHash(input.content);
   await db.insert(workspaceArtifactVersion).values({
     id: newVersionId,
     artifactId: artifact.id,
@@ -479,6 +532,18 @@ export async function checkpointArtifactVersion(
     summary:
       input.summary?.trim() ||
       (input.author === "eve" ? "Updated by eve" : "Saved checkpoint"),
+    sourceChatId: input.provenance?.sourceChatId ?? artifact.chatId ?? null,
+    sourceTurnId: input.provenance?.sourceTurnId ?? null,
+    sourceToolCallId: input.provenance?.sourceToolCallId ?? null,
+    runId: input.provenance?.runId ?? null,
+    actorType:
+      input.provenance?.actorType ??
+      (input.author === "eve" ? "agent" : "human"),
+    actorId:
+      input.provenance?.actorId ?? (input.author === "eve" ? "eve" : userId),
+    contentHash,
+    inputsHash: input.provenance?.inputsHash ?? null,
+    schemaVersion: input.provenance?.schemaVersion ?? 1,
   });
 
   const [updatedArtifact] = await db

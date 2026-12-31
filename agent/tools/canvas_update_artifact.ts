@@ -28,7 +28,9 @@ import {
 import {
   checkpointArtifactVersion,
   getArtifactWithVersions,
+  resolveToolChatId,
 } from "@/lib/db/artifacts";
+import { createArtifactLink, resolveUpstreamHashes } from "@/lib/db/lineage";
 
 const sheetCellSchema = z.object({
   raw: z.string(),
@@ -306,6 +308,11 @@ export default defineTool({
       .record(z.string(), z.unknown())
       .optional()
       .describe("Updated JSON content matching the artifact's kind."),
+    derivedFromArtifactIds: z
+      .array(z.string().min(1))
+      .max(20)
+      .optional()
+      .describe("Optional upstream artifact IDs this version derived from; records inputs_hash and derived_from lineage edges."),
   }),
   async execute(
     {
@@ -318,6 +325,7 @@ export default defineTool({
       boardPatches,
       mediaPatches,
       content,
+      derivedFromArtifactIds,
     },
     ctx,
   ) {
@@ -392,21 +400,54 @@ export default defineTool({
       );
     }
 
+    const resolvedChatId = await resolveToolChatId(userId, ctx.session);
+    const upstream =
+      derivedFromArtifactIds && derivedFromArtifactIds.length > 0
+        ? await resolveUpstreamHashes(userId, derivedFromArtifactIds)
+        : null;
+
     const updated = await checkpointArtifactVersion(userId, {
       artifactId: existing.id,
       content: nextContent,
       author: "eve",
       title,
       summary,
+      provenance: {
+        sourceChatId: resolvedChatId ?? existing.chatId,
+        sourceTurnId: ctx.session.turn.id,
+        sourceToolCallId: ctx.callId,
+        runId: ctx.session.id,
+        actorType: "agent",
+        actorId: "eve",
+        inputsHash: upstream?.inputsHash ?? null,
+      },
     });
     const active = updated.versions.find((v) => v.id === updated.activeVersionId);
+
+    if (upstream && upstream.resolved.length > 0) {
+      for (const source of upstream.resolved) {
+        await createArtifactLink(userId, {
+          sourceArtifactId: source.artifactId,
+          sourceVersionId: source.versionId,
+          targetArtifactId: updated.id,
+          targetVersionId: active?.id ?? null,
+          relationType: "derived_from",
+          turnId: ctx.session.turn.id,
+          createdBy: "agent",
+          workspaceId: updated.workspaceId ?? null,
+        });
+      }
+    }
 
     return {
       artifactId: updated.id,
       chatId: updated.chatId,
+      workspaceId: updated.workspaceId ?? null,
       kind: updated.kind,
       title: updated.title,
       versionNumber: active?.versionNumber ?? updated.versions[0]?.versionNumber ?? 1,
+      contentHash: active?.contentHash ?? null,
+      inputsHash: active?.inputsHash ?? null,
       summary: active?.summary ?? summary,
     };
   },

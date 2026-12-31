@@ -17,6 +17,19 @@ import {
   type WorkspaceArtifactContent,
   type WorkspaceArtifactKind,
 } from "../canvas/types";
+import type {
+  ArtifactActorType,
+  ArtifactLineageRelationType,
+  ArtifactStaleReason,
+} from "../canvas/lineage";
+import type {
+  WorkspaceChatVisibility,
+  WorkspaceMemoryKind,
+  WorkspaceMemoryStore,
+  WorkspaceModelPolicy,
+  WorkspaceSandboxProfile,
+  WorkspaceVisibility,
+} from "../chat/workspace-context";
 import {
   TEMPLATE_VERSION_STATUS_VALUES,
   type TemplateHintsDefinition,
@@ -75,6 +88,47 @@ export const verification = pgTable("verification", {
   updatedAt: timestamp("updated_at").defaultNow(),
 });
 
+export const workspace = pgTable(
+  "workspace",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    slug: text("slug").notNull(),
+    name: text("name").notNull(),
+    description: text("description"),
+    visibility: text("visibility")
+      .$type<WorkspaceVisibility>()
+      .notNull()
+      .default("private"),
+    chatVisibilityDefault: text("chat_visibility_default")
+      .$type<WorkspaceChatVisibility>()
+      .notNull()
+      .default("private"),
+    rootFolderPath: text("root_folder_path").notNull().default("/"),
+    instructionsMd: text("instructions_md"),
+    instructionsVersion: integer("instructions_version").notNull().default(1),
+    excludeAccountMemory: boolean("exclude_account_memory")
+      .notNull()
+      .default(false),
+    pinnedArtifactIds: jsonb("pinned_artifact_ids")
+      .$type<string[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    allowedConnections: jsonb("allowed_connections").$type<string[] | null>(),
+    defaultModelPolicy: jsonb("default_model_policy").$type<WorkspaceModelPolicy | null>(),
+    defaultSandboxProfile: jsonb("default_sandbox_profile").$type<WorkspaceSandboxProfile | null>(),
+    archivedAt: timestamp("archived_at"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("idx_workspace_user_slug").on(table.userId, table.slug),
+    index("idx_workspace_user_updated").on(table.userId, table.updatedAt),
+  ],
+);
+
 export const chat = pgTable(
   "chat",
   {
@@ -82,6 +136,9 @@ export const chat = pgTable(
     userId: text("user_id")
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
+    workspaceId: text("workspace_id").references(() => workspace.id, {
+      onDelete: "set null",
+    }),
     title: text("title").notNull().default("New chat"),
     eveSession: jsonb("eve_session").$type<ClientSessionState | null>(),
     // Docker container backing this chat's sandbox, if any. Set by
@@ -97,6 +154,7 @@ export const chat = pgTable(
   (table) => [
     index("idx_chat_user_updated").on(table.userId, table.updatedAt),
     index("idx_chat_user_created").on(table.userId, table.createdAt),
+    index("idx_chat_workspace_updated").on(table.workspaceId, table.updatedAt),
   ],
 );
 
@@ -341,6 +399,9 @@ export const workspaceArtifact = pgTable(
     id: text("id").primaryKey(),
     // Nullable with SET NULL so Library artifacts survive chat deletion and can live standalone.
     chatId: text("chat_id").references(() => chat.id, { onDelete: "set null" }),
+    workspaceId: text("workspace_id").references(() => workspace.id, {
+      onDelete: "set null",
+    }),
     userId: text("user_id")
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
@@ -355,12 +416,19 @@ export const workspaceArtifact = pgTable(
       .notNull()
       .default(sql`'[]'::jsonb`),
     activeVersionId: text("active_version_id"),
+    // Mutable staleness lives strictly on the artifact head; historical versions stay immutable.
+    isStale: boolean("is_stale").notNull().default(false),
+    staleReason: jsonb("stale_reason").$type<ArtifactStaleReason | null>(),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
   (table) => [
     index("idx_workspace_artifact_chat_updated").on(table.chatId, table.updatedAt),
     index("idx_workspace_artifact_user_updated").on(table.userId, table.updatedAt),
+    index("idx_workspace_artifact_workspace_updated").on(
+      table.workspaceId,
+      table.updatedAt,
+    ),
     uniqueIndex("idx_workspace_artifact_user_path").on(
       table.userId,
       table.folderPath,
@@ -384,6 +452,21 @@ export const workspaceArtifactVersion = pgTable(
     author: text("author").$type<WorkspaceArtifactAuthor>().notNull().default("user"),
     content: jsonb("content").$type<WorkspaceArtifactContent>().notNull(),
     summary: text("summary"),
+    // Immutable per-version provenance & content/inputs hashes.
+    sourceChatId: text("source_chat_id").references(() => chat.id, {
+      onDelete: "set null",
+    }),
+    sourceTurnId: text("source_turn_id"),
+    sourceToolCallId: text("source_tool_call_id"),
+    runId: text("run_id"),
+    actorType: text("actor_type")
+      .$type<ArtifactActorType>()
+      .notNull()
+      .default("human"),
+    actorId: text("actor_id"),
+    contentHash: text("content_hash"),
+    inputsHash: text("inputs_hash"),
+    schemaVersion: integer("schema_version").notNull().default(1),
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (table) => [
@@ -395,6 +478,97 @@ export const workspaceArtifactVersion = pgTable(
   ],
 );
 
+export const workspaceMemoryItem = pgTable(
+  "workspace_memory_item",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspace.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    store: text("store").$type<WorkspaceMemoryStore>().notNull(),
+    kind: text("kind").$type<WorkspaceMemoryKind>().notNull(),
+    key: text("key").notNull(),
+    value: text("value").notNull(),
+    sourceChatId: text("source_chat_id").references(() => chat.id, {
+      onDelete: "set null",
+    }),
+    sourceTurnId: text("source_turn_id"),
+    sourceArtifactId: text("source_artifact_id").references(
+      () => workspaceArtifact.id,
+      { onDelete: "set null" },
+    ),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("idx_workspace_memory_unique").on(
+      table.workspaceId,
+      table.store,
+      table.key,
+    ),
+    index("idx_workspace_memory_store_kind").on(
+      table.workspaceId,
+      table.store,
+      table.kind,
+    ),
+  ],
+);
+
+export const artifactLineageEdge = pgTable(
+  "artifact_lineage_edge",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    workspaceId: text("workspace_id").references(() => workspace.id, {
+      onDelete: "set null",
+    }),
+    sourceArtifactId: text("source_artifact_id")
+      .notNull()
+      .references(() => workspaceArtifact.id, { onDelete: "cascade" }),
+    sourceVersionId: text("source_version_id").references(
+      () => workspaceArtifactVersion.id,
+      { onDelete: "set null" },
+    ),
+    targetArtifactId: text("target_artifact_id").references(
+      () => workspaceArtifact.id,
+      { onDelete: "cascade" },
+    ),
+    targetVersionId: text("target_version_id").references(
+      () => workspaceArtifactVersion.id,
+      { onDelete: "set null" },
+    ),
+    relationType: text("relation_type")
+      .$type<ArtifactLineageRelationType>()
+      .notNull(),
+    externalUrl: text("external_url"),
+    externalSystem: text("external_system"),
+    turnId: text("turn_id"),
+    note: text("note"),
+    validFrom: timestamp("valid_from"),
+    validTo: timestamp("valid_to"),
+    worldValidFrom: timestamp("world_valid_from"),
+    worldValidTo: timestamp("world_valid_to"),
+    createdBy: text("created_by")
+      .$type<ArtifactActorType>()
+      .notNull()
+      .default("human"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (table) => [
+    index("idx_lineage_user_source").on(table.userId, table.sourceArtifactId),
+    index("idx_lineage_user_target").on(table.userId, table.targetArtifactId),
+    index("idx_lineage_user_workspace").on(table.userId, table.workspaceId),
+  ],
+);
+
+export type Workspace = typeof workspace.$inferSelect;
+export type WorkspaceMemoryItem = typeof workspaceMemoryItem.$inferSelect;
+export type ArtifactLineageEdge = typeof artifactLineageEdge.$inferSelect;
 export type WorkspaceFolder = typeof workspaceFolder.$inferSelect;
 export type WorkspaceArtifact = typeof workspaceArtifact.$inferSelect;
 export type WorkspaceArtifactVersion = typeof workspaceArtifactVersion.$inferSelect;

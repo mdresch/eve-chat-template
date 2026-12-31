@@ -8,6 +8,8 @@ import {
   type WorkspaceArtifactContent,
 } from "@/lib/canvas/types";
 import { createArtifact, resolveToolChatId } from "@/lib/db/artifacts";
+import { createArtifactLink, resolveUpstreamHashes } from "@/lib/db/lineage";
+import { getWorkspaceContextForChat } from "@/lib/db/workspaces";
 
 export default defineTool({
   description:
@@ -38,8 +40,29 @@ export default defineTool({
       .max(300)
       .optional()
       .describe("Short summary of what was created."),
+    workspaceId: z
+      .string()
+      .optional()
+      .describe("Optional workspace ID owning the artifact. Defaults to the current chat's workspace."),
+    derivedFromArtifactIds: z
+      .array(z.string().min(1))
+      .max(20)
+      .optional()
+      .describe("Optional upstream artifact IDs this artifact was derived from; records inputs_hash and derived_from lineage edges."),
   }),
-  async execute({ chatId, kind, title, markdown, content, summary }, ctx) {
+  async execute(
+    {
+      chatId,
+      kind,
+      title,
+      markdown,
+      content,
+      summary,
+      workspaceId,
+      derivedFromArtifactIds,
+    },
+    ctx,
+  ) {
     const userId = ctx.session.auth.current?.principalId;
     if (!userId || userId === "anonymous" || userId === "local-dev") {
       throw new Error("A signed-in user is required to create canvas artifacts.");
@@ -67,21 +90,61 @@ export default defineTool({
       finalContent = createDefaultArtifactContent(kind, title);
     }
 
+    let resolvedWorkspaceId = workspaceId?.trim() || null;
+    if (!resolvedWorkspaceId) {
+      const wsContext = await getWorkspaceContextForChat(userId, resolvedChatId);
+      resolvedWorkspaceId = wsContext?.workspace.id ?? null;
+    }
+
+    const upstream =
+      derivedFromArtifactIds && derivedFromArtifactIds.length > 0
+        ? await resolveUpstreamHashes(userId, derivedFromArtifactIds)
+        : null;
+
     const created = await createArtifact(userId, {
       chatId: resolvedChatId,
+      workspaceId: resolvedWorkspaceId,
       kind,
       title,
       content: finalContent,
       author: "eve",
       summary: summary ?? `Created ${kind} artifact`,
+      provenance: {
+        sourceChatId: resolvedChatId,
+        sourceTurnId: ctx.session.turn.id,
+        sourceToolCallId: ctx.callId,
+        runId: ctx.session.id,
+        actorType: "agent",
+        actorId: "eve",
+        inputsHash: upstream?.inputsHash ?? null,
+      },
     });
+
+    if (upstream && upstream.resolved.length > 0) {
+      const createdVersionId = created.versions[0]?.id ?? null;
+      for (const source of upstream.resolved) {
+        await createArtifactLink(userId, {
+          sourceArtifactId: source.artifactId,
+          sourceVersionId: source.versionId,
+          targetArtifactId: created.id,
+          targetVersionId: createdVersionId,
+          relationType: "derived_from",
+          turnId: ctx.session.turn.id,
+          createdBy: "agent",
+          workspaceId: resolvedWorkspaceId,
+        });
+      }
+    }
 
     return {
       artifactId: created.id,
       chatId: created.chatId,
+      workspaceId: created.workspaceId ?? null,
       kind: created.kind,
       title: created.title,
       versionNumber: created.versions[0]?.versionNumber ?? 1,
+      contentHash: created.versions[0]?.contentHash ?? null,
+      inputsHash: created.versions[0]?.inputsHash ?? null,
       summary: created.versions[0]?.summary ?? summary ?? `Created ${kind} artifact`,
     };
   },

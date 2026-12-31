@@ -1,3 +1,4 @@
+import type { ArtifactActorType, ArtifactStaleReason } from "./lineage.ts";
 import { normalizeSlideBlocks } from "./slides-schema.ts";
 
 export const WORKSPACE_ARTIFACT_KINDS = [
@@ -207,12 +208,22 @@ export type WorkspaceArtifactVersionDto = {
   readonly author: WorkspaceArtifactAuthor;
   readonly content: WorkspaceArtifactContent;
   readonly summary: string | null;
+  readonly sourceChatId?: string | null;
+  readonly sourceTurnId?: string | null;
+  readonly sourceToolCallId?: string | null;
+  readonly runId?: string | null;
+  readonly actorType?: ArtifactActorType;
+  readonly actorId?: string | null;
+  readonly contentHash?: string | null;
+  readonly inputsHash?: string | null;
+  readonly schemaVersion?: number;
   readonly createdAt: string;
 };
 
 export type WorkspaceArtifactWithVersionsDto = {
   readonly id: string;
   readonly chatId: string | null;
+  readonly workspaceId?: string | null;
   readonly userId: string;
   readonly kind: WorkspaceArtifactKind;
   readonly title: string;
@@ -221,6 +232,8 @@ export type WorkspaceArtifactWithVersionsDto = {
   readonly starred?: boolean;
   readonly tags?: readonly string[];
   readonly activeVersionId: string | null;
+  readonly isStale?: boolean;
+  readonly staleReason?: ArtifactStaleReason | null;
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly versions: readonly WorkspaceArtifactVersionDto[];
