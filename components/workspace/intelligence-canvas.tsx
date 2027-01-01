@@ -74,13 +74,16 @@ export function WorkspaceIntelligenceCanvas({
       const res = await fetch(
         `/api/workspaces/${encodeURIComponent(snapshot.workspace.slug)}/canvas${compact ? "?compact=1" : ""}`,
       );
-      if (!res.ok) return;
+      if (!res.ok) throw new Error("Canvas refresh failed.");
       const data = (await res.json()) as {
         snapshot: WorkspaceIntelligenceSnapshot;
         layout: WorkspaceCanvasLayout;
       };
       setSnapshot(data.snapshot);
       setLayout(data.layout);
+    } catch {
+      // Handled here so a failed refresh is never reported as a failed approval.
+      setError("Could not refresh the canvas. It may be out of date.");
     } finally {
       setRefreshing(false);
     }
@@ -90,11 +93,15 @@ export function WorkspaceIntelligenceCanvas({
     setScorecardOpen(true);
     setScorecardLoading(true);
     setScorecardDetail(null);
+    setError(null);
     try {
       const res = await fetch(`/api/assessments/${encodeURIComponent(runId)}`);
-      if (!res.ok) return;
+      if (!res.ok) throw new Error("Scorecard request failed.");
       const data = (await res.json()) as AssessmentRunDetailDto;
       setScorecardDetail(data);
+    } catch {
+      setScorecardOpen(false);
+      setError("Could not load the scorecard. Try again.");
     } finally {
       setScorecardLoading(false);
     }

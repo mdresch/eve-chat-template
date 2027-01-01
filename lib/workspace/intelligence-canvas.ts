@@ -256,6 +256,10 @@ export function validateGroundedCanvasBlocks(
         );
       case "progressive_onboarding_canvas":
         return true;
+      default:
+        // A new block type must add its own grounding check to compile.
+        block satisfies never;
+        return false;
     }
   });
 }
