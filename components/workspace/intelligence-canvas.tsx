@@ -215,7 +215,7 @@ export function WorkspaceIntelligenceCanvas({
           <section
             className={cn(
               "space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs",
-              isStrip && "sm:flex sm:items-center sm:justify-between sm:gap-4 sm:space-y-0",
+              isStrip && "sm:flex sm:items-start sm:justify-between sm:gap-4 sm:space-y-0",
             )}
             key={block.id}
           >
@@ -224,15 +224,19 @@ export function WorkspaceIntelligenceCanvas({
                 <ShieldAlertIcon className="size-3.5 shrink-0" />
                 <span>{block.title}</span>
               </div>
-              {block.approvals.slice(0, isStrip ? 1 : 3).map((item) => (
+              {block.approvals.map((item) => (
                 <div
-                  className="flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                  className="flex flex-wrap items-start justify-between gap-2 text-[11px]"
                   key={item.jobId}
                 >
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <span className="font-medium">{item.title}</span>{" "}
                     <span className="text-muted-foreground">
                       ({item.targetSystem}: {item.toolOrAction})
+                    </span>
+                    <p className="text-foreground/90">{item.consequencesSummary}</p>
+                    <span className="font-mono text-[10px] text-muted-foreground">
+                      digest:{item.actionDigest.slice(0, 10)}
                     </span>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
@@ -260,6 +264,11 @@ export function WorkspaceIntelligenceCanvas({
                   </div>
                 </div>
               ))}
+              {snapshot.pendingApprovals.length > block.approvals.length ? (
+                <Link className="text-[11px] underline" href="/jobs">
+                  +{snapshot.pendingApprovals.length - block.approvals.length} more in Jobs
+                </Link>
+              ) : null}
             </div>
             {dismissButton}
           </section>
