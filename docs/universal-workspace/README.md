@@ -61,7 +61,7 @@ Sequence engineering to lock down data integrity, lineage, and execution securit
 
 ## Related plans in this repository
 
-- [phase-5-dynamic-intelligence-canvas.md](./phase-5-dynamic-intelligence-canvas.md) — Dynamic Workspace Intelligence Canvas built from typed Frictionless UI components (`Planned` — finalize and implement after Phase 4 completes).
+- [phase-5-dynamic-intelligence-canvas.md](./phase-5-dynamic-intelligence-canvas.md) — Dynamic Workspace Intelligence Canvas built from typed Frictionless UI components (`Completed`).
 - [docs/assessment-framework/README.md](../assessment-framework/README.md) — Multidimensional Assessment & Standards Compliance Framework (Phases 4A–4C, extending templates and universal workspace into an independent continuous assurance platform).
 - [docs/composer-attachments/implementation-plan.md](../composer-attachments/implementation-plan.md) — original v1 draft for composer attachments (superseded/incorporated by Phase 1's presigned upload architecture).
 - [docs/workspace-canvas/README.md](../workspace-canvas/README.md) — 6-kind canvas suite (completed Phases 1–6).

@@ -1,6 +1,6 @@
 # Phase 5 — Dynamic workspace intelligence canvas (Frictionless UI)
 
-> **Status:** Planned — finalize and implement after Phase 4 (4A–4C) completes.
+> **Status:** Finalized & Implemented (following completion of Phase 4A–4C).
 >
 > **Depends on:** Universal Workspace v2.2 Phases 0a–3 ([README](./README.md)) and the Multidimensional Assessment & Standards Compliance Framework Phases 4A–4C ([docs/assessment-framework/README.md](../assessment-framework/README.md)).
 
@@ -132,8 +132,8 @@ Each block follows **two-level progressive disclosure**: compact Level-1 summary
 
 ---
 
-## 9. Open decisions to finalize after Phase 4C
+## 9. Finalized architectural decisions
 
-- **Pinning & layout memory:** should users be able to dismiss, snooze, or pin specific adaptive blocks per workspace (persisted in Postgres), or keep composition purely deterministic?
-- **Refresh cadence:** rely on explicit refresh + mutation invalidation, or add lightweight polling/SSE when durable `workspace_job` runs are active?
-- **Tier 2 `eve` synthesis trigger:** should `eve` narrative briefing blocks appear strictly on demand ("Brief me") or auto-generate once per snapshot hash change?
+- **Pinning & layout memory:** keep composition purely deterministic from live workspace signals plus lightweight session-scoped block dismissal (`×`) — zero extra DB migration required.
+- **Refresh cadence:** rely on explicit **Refresh** plus automatic re-fetch after any inline canvas mutation (approval, memory fill, proposal decision).
+- **Tier 2 `eve` synthesis trigger:** strictly on-demand via the **"Synthesize briefing"** button wired into `ChatComposer` (zero unsolicited LLM spend on workspace click).

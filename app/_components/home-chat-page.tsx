@@ -30,6 +30,7 @@ import {
 } from "@/app/_components/agent-chat";
 import { useChatShell } from "@/app/_components/chat-shell-context";
 import { ChatComposer, type ChatComposerHandle } from "@/components/chat/composer";
+import { WorkspaceIntelligenceCanvas } from "@/components/workspace/intelligence-canvas";
 import { TemplateFooterLinks } from "@/components/chat/template-footer-links";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -62,6 +63,10 @@ import type { SetupStatus } from "@/lib/chat/types";
 import { buildTemplateContext } from "@/lib/templates/context";
 import type { TemplateExecutionMetadata } from "@/lib/templates/execution";
 import type { ChatTemplateWithVersionsDto } from "@/lib/templates/types";
+import type {
+  WorkspaceCanvasLayout,
+  WorkspaceIntelligenceSnapshot,
+} from "@/lib/workspace/intelligence-canvas";
 import { cn } from "@/lib/utils";
 
 const IDLE_CONTROLLER_STATUS: AgentChatControllerStatus = {
@@ -107,8 +112,14 @@ export function HomeChatPage() {
     setActiveChatId,
     setupStatus,
     viewer,
+    workspaces,
   } = useChatShell();
   const [draft, setDraft] = useState("");
+  const [activeCanvas, setActiveCanvas] = useState<{
+    readonly snapshot: WorkspaceIntelligenceSnapshot;
+    readonly layout: WorkspaceCanvasLayout;
+  } | null>(null);
+  const [canvasLoading, setCanvasLoading] = useState(false);
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const [selectedModeId, setSelectedModeId] = useState<CanvasModeId | null>(null);
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
@@ -160,6 +171,49 @@ export function HomeChatPage() {
         : null,
     [selectedAgentId],
   );
+
+  const activeWorkspace = useMemo(
+    () =>
+      activeWorkspaceId
+        ? workspaces.find((ws) => ws.id === activeWorkspaceId) ?? null
+        : null,
+    [activeWorkspaceId, workspaces],
+  );
+
+  useEffect(() => {
+    if (!viewer || !activeWorkspace?.slug) {
+      setActiveCanvas(null);
+      return;
+    }
+    let cancelled = false;
+    setCanvasLoading(true);
+    void fetch(
+      `/api/workspaces/${encodeURIComponent(activeWorkspace.slug)}/canvas?compact=1`,
+    )
+      .then(async (res) => {
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          snapshot: WorkspaceIntelligenceSnapshot;
+          layout: WorkspaceCanvasLayout;
+        };
+        if (!cancelled) {
+          setActiveCanvas(data);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setCanvasLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeWorkspace?.slug, viewer]);
+
+  // Never show one workspace's canvas, or its approve buttons, under another.
+  const visibleCanvas =
+    activeCanvas && activeCanvas.snapshot.workspace.id === activeWorkspace?.id
+      ? activeCanvas
+      : null;
 
   const recentChats = useMemo(() => selectRecentWorkspaceMemory(chats, 5), [chats]);
 
@@ -419,6 +473,25 @@ export function HomeChatPage() {
 
         <main className="grid min-h-0 flex-1 gap-4 overflow-auto pb-5 lg:grid-cols-[minmax(0,1fr)_260px]">
           <section className="space-y-4">
+            {activeWorkspace ? (
+              canvasLoading && !visibleCanvas ? (
+                <div className="rounded-lg border border-border bg-card px-4 py-8 text-center text-xs text-muted-foreground">
+                  Loading workspace intelligence canvas…
+                </div>
+              ) : visibleCanvas ? (
+                <WorkspaceIntelligenceCanvas
+                  compact
+                  initialLayout={visibleCanvas.layout}
+                  initialSnapshot={visibleCanvas.snapshot}
+                  key={visibleCanvas.snapshot.workspace.id}
+                  onSelectPrompt={(prompt) => {
+                    setDraft(prompt);
+                    composerRef.current?.focus();
+                  }}
+                />
+              ) : null
+            ) : (
+              <>
             <div className="rounded-lg border border-border bg-card shadow-sm">
               <div className="flex items-center justify-between border-b border-border/70 px-4 py-3">
                 <div className="flex items-center gap-2">
@@ -515,6 +588,8 @@ export function HomeChatPage() {
                 ))}
               </div>
             </div>
+              </>
+            )}
 
             <div className="rounded-lg border border-border bg-card p-4 shadow-sm sm:p-5">
               <div className="mb-4 flex items-center justify-between gap-2">
