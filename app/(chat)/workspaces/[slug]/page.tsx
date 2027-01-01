@@ -3,6 +3,7 @@ import { notFound, redirect } from "next/navigation";
 import { WorkspaceDetail } from "@/components/workspace/workspace-detail";
 import { listArtifactsByIds } from "@/lib/db/artifacts";
 import { isVfsSchemaMissingError, listVfsTree } from "@/lib/db/vfs";
+import { loadWorkspaceIntelligenceSnapshot } from "@/lib/db/workspace-canvas";
 import {
   getWorkspaceBySlug,
   isWorkspaceSchemaMissingError,
@@ -51,7 +52,7 @@ async function WorkspaceDetailContent({
     notFound();
   }
 
-  const [memory, pinnedArtifacts, scopedFiles] = await Promise.all([
+  const [memory, pinnedArtifacts, scopedFiles, canvasData] = await Promise.all([
     listWorkspaceMemory(viewer.id, workspace.id).catch(() => []),
     listArtifactsByIds(viewer.id, workspace.pinnedArtifactIds).catch(() => []),
     listVfsTree(viewer.id, {
@@ -63,10 +64,14 @@ async function WorkspaceDetailContent({
         if (isVfsSchemaMissingError(error)) return [];
         return [];
       }),
+    loadWorkspaceIntelligenceSnapshot(viewer.id, workspace.id, {
+      by: "id",
+    }).catch(() => null),
   ]);
 
   return (
     <WorkspaceDetail
+      initialCanvas={canvasData}
       initialMemory={memory}
       initialPinnedArtifacts={pinnedArtifacts}
       initialScopedFiles={scopedFiles}

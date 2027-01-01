@@ -25,6 +25,7 @@ import {
   upsertWorkspaceMemoryAction,
 } from "@/app/actions/workspaces";
 import { useChatShell } from "@/app/_components/chat-shell-context";
+import { WorkspaceIntelligenceCanvas } from "@/components/workspace/intelligence-canvas";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -51,6 +52,7 @@ import {
 } from "@/lib/chat/workspace-context";
 import type { WorkspaceArtifactSummaryDto } from "@/lib/db/artifacts";
 import type { VfsFileDto } from "@/lib/db/vfs";
+import type { LoadedWorkspaceCanvas } from "@/lib/db/workspace-canvas";
 import { cn } from "@/lib/utils";
 
 const ALL_CONNECTIONS = [
@@ -62,11 +64,13 @@ const ALL_CONNECTIONS = [
 ] as const;
 
 export function WorkspaceDetail({
+  initialCanvas = null,
   initialMemory,
   initialPinnedArtifacts,
   initialScopedFiles,
   initialWorkspace,
 }: {
+  readonly initialCanvas?: LoadedWorkspaceCanvas | null;
   readonly initialWorkspace: WorkspaceDto;
   readonly initialMemory: readonly WorkspaceMemoryItemDto[];
   readonly initialPinnedArtifacts: readonly WorkspaceArtifactSummaryDto[];
@@ -76,7 +80,9 @@ export function WorkspaceDetail({
   const { activeWorkspaceId, refreshWorkspaces, setActiveWorkspaceId } = useChatShell();
 
   const [workspace, setWorkspace] = useState<WorkspaceDto>(initialWorkspace);
-  const [section, setSection] = useState<"overview" | "governance">("overview");
+  const [section, setSection] = useState<"canvas" | "overview" | "governance">(
+    initialCanvas ? "canvas" : "overview",
+  );
 
   // Instructions
   const [instructionsDraft, setInstructionsDraft] = useState(
@@ -343,7 +349,21 @@ export function WorkspaceDetail({
           </div>
 
           {/* Two-level progressive disclosure tabs */}
-          <div className="flex items-center gap-1 pt-1">
+          <div className="flex flex-wrap items-center gap-1 pt-1">
+            {initialCanvas ? (
+              <button
+                className={cn(
+                  "cursor-pointer rounded-md px-3 py-1.5 text-xs font-medium transition-colors",
+                  section === "canvas"
+                    ? "bg-muted text-foreground"
+                    : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",
+                )}
+                onClick={() => setSection("canvas")}
+                type="button"
+              >
+                Intelligence Canvas
+              </button>
+            ) : null}
             <button
               className={cn(
                 "cursor-pointer rounded-md px-3 py-1.5 text-xs font-medium transition-colors",
@@ -382,8 +402,13 @@ export function WorkspaceDetail({
           </div>
         ) : null}
 
-        {/* Level 1: Overview, Instructions, Pinned Artifacts & Scoped Files */}
-        {section === "overview" ? (
+        {/* Primary: Dynamic Frictionless UI Intelligence Canvas */}
+        {section === "canvas" && initialCanvas ? (
+          <WorkspaceIntelligenceCanvas
+            initialLayout={initialCanvas.layout}
+            initialSnapshot={initialCanvas.snapshot}
+          />
+        ) : section === "overview" ? (
           <div className="space-y-6">
             <section className="space-y-2 rounded-lg border border-border bg-card p-4">
               <div className="flex items-center justify-between gap-2">
