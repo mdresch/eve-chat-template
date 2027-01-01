@@ -2,7 +2,6 @@
 
 import { useCallback, useMemo, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import {
   AlertTriangleIcon,
   CheckIcon,
@@ -46,9 +45,8 @@ export function WorkspaceIntelligenceCanvas({
   readonly initialSnapshot: WorkspaceIntelligenceSnapshot;
   readonly initialLayout: WorkspaceCanvasLayout;
   readonly compact?: boolean;
-  readonly onSelectPrompt?: (prompt: string) => void;
+  readonly onSelectPrompt: (prompt: string) => void;
 }) {
-  const router = useRouter();
   const [snapshot, setSnapshot] =
     useState<WorkspaceIntelligenceSnapshot>(initialSnapshot);
   const [layout, setLayout] = useState<WorkspaceCanvasLayout>(initialLayout);
@@ -101,17 +99,6 @@ export function WorkspaceIntelligenceCanvas({
       setScorecardLoading(false);
     }
   }, []);
-
-  const triggerPrompt = useCallback(
-    (prompt: string) => {
-      if (onSelectPrompt) {
-        onSelectPrompt(prompt);
-      } else {
-        router.push("/");
-      }
-    },
-    [onSelectPrompt, router],
-  );
 
   const handleApproval = useCallback(
     async (
@@ -669,7 +656,7 @@ export function WorkspaceIntelligenceCanvas({
 
         <div className="flex shrink-0 items-center gap-1.5">
           <Button
-            onClick={() => triggerPrompt(layout.briefingPrompt)}
+            onClick={() => onSelectPrompt(layout.briefingPrompt)}
             size="xs"
             type="button"
             variant="outline"
@@ -698,7 +685,7 @@ export function WorkspaceIntelligenceCanvas({
           <button
             className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border bg-background px-2.5 py-1 text-[11px] text-foreground/90 transition-colors hover:border-foreground/30 hover:bg-muted/50"
             key={action.id}
-            onClick={() => triggerPrompt(action.prompt)}
+            onClick={() => onSelectPrompt(action.prompt)}
             type="button"
           >
             {action.label}

@@ -84,6 +84,13 @@ export function WorkspaceDetail({
     initialCanvas ? "canvas" : "overview",
   );
 
+  const handleSelectCanvasPrompt = (prompt: string) => {
+    // The home composer restores this draft; activate the workspace as "New chat" does.
+    window.sessionStorage.setItem("eve-chat-draft", prompt);
+    setActiveWorkspaceId(workspace.id);
+    router.push("/");
+  };
+
   // Instructions
   const [instructionsDraft, setInstructionsDraft] = useState(
     initialWorkspace.instructionsMd ?? "",
@@ -407,6 +414,7 @@ export function WorkspaceDetail({
           <WorkspaceIntelligenceCanvas
             initialLayout={initialCanvas.layout}
             initialSnapshot={initialCanvas.snapshot}
+            onSelectPrompt={handleSelectCanvasPrompt}
           />
         ) : section === "overview" ? (
           <div className="space-y-6">
