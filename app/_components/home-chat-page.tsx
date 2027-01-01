@@ -209,6 +209,12 @@ export function HomeChatPage() {
     };
   }, [activeWorkspace?.slug, viewer]);
 
+  // Never show one workspace's canvas, or its approve buttons, under another.
+  const visibleCanvas =
+    activeCanvas && activeCanvas.snapshot.workspace.id === activeWorkspace?.id
+      ? activeCanvas
+      : null;
+
   const recentChats = useMemo(() => selectRecentWorkspaceMemory(chats, 5), [chats]);
 
   useEffect(() => {
@@ -468,16 +474,16 @@ export function HomeChatPage() {
         <main className="grid min-h-0 flex-1 gap-4 overflow-auto pb-5 lg:grid-cols-[minmax(0,1fr)_260px]">
           <section className="space-y-4">
             {activeWorkspace ? (
-              canvasLoading && !activeCanvas ? (
+              canvasLoading && !visibleCanvas ? (
                 <div className="rounded-lg border border-border bg-card px-4 py-8 text-center text-xs text-muted-foreground">
                   Loading workspace intelligence canvas…
                 </div>
-              ) : activeCanvas ? (
+              ) : visibleCanvas ? (
                 <WorkspaceIntelligenceCanvas
                   compact
-                  initialLayout={activeCanvas.layout}
-                  initialSnapshot={activeCanvas.snapshot}
-                  key={activeCanvas.snapshot.workspace.id}
+                  initialLayout={visibleCanvas.layout}
+                  initialSnapshot={visibleCanvas.snapshot}
+                  key={visibleCanvas.snapshot.workspace.id}
                   onSelectPrompt={(prompt) => {
                     setDraft(prompt);
                     composerRef.current?.focus();
