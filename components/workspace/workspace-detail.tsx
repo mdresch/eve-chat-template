@@ -365,7 +365,9 @@ export function WorkspaceDetail({
                     ? "bg-muted text-foreground"
                     : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",
                 )}
-                onClick={() => setSection("canvas")}
+                onClick={() => {
+                  setSection("canvas");
+                }}
                 type="button"
               >
                 Intelligence Canvas

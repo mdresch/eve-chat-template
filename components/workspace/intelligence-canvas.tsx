@@ -57,7 +57,9 @@ export function WorkspaceIntelligenceCanvas({
   const [error, setError] = useState<string | null>(null);
 
   // Inline context-gap microform drafts
-  const [gapValues, setGapValues] = useState<Record<string, string>>({});
+  const [gapValues, setGapValues] = useState<ReadonlyMap<string, string>>(
+    new Map(),
+  );
   const [newConstraintKey, setNewConstraintKey] = useState("");
   const [newConstraintValue, setNewConstraintValue] = useState("");
 
@@ -142,7 +144,7 @@ export function WorkspaceIntelligenceCanvas({
           key,
           value: trimmed,
         });
-        setGapValues((prev) => ({ ...prev, [key]: "" }));
+        setGapValues((prev) => new Map(prev).set(key, ""));
         setNewConstraintKey("");
         setNewConstraintValue("");
         setNotice(`Saved "${key}" to workspace memory.`);
@@ -209,7 +211,9 @@ export function WorkspaceIntelligenceCanvas({
       <button
         aria-label="Dismiss for this session"
         className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
-        onClick={() => dismissBlock(block.id)}
+        onClick={() => {
+          dismissBlock(block.id);
+        }}
         type="button"
       >
         <XIcon className="size-3.5" />
@@ -398,22 +402,20 @@ export function WorkspaceIntelligenceCanvas({
                   <div className="flex items-center gap-2" key={memKey}>
                     <Input
                       className="h-7 flex-1 text-xs"
-                      onChange={(e) =>
-                        setGapValues((prev) => ({
-                          ...prev,
-                          [memKey]: e.target.value,
-                        }))
-                      }
+                      onChange={(e) => {
+                        const { value } = e.target;
+                        setGapValues((prev) => new Map(prev).set(memKey, value));
+                      }}
                       placeholder={`Provide "${memKey}" value…`}
-                      value={gapValues[memKey] ?? ""}
+                      value={gapValues.get(memKey) ?? ""}
                     />
                     <Button
                       disabled={
                         busyKey === `mem:${memKey}` ||
-                        !(gapValues[memKey] ?? "").trim()
+                        !(gapValues.get(memKey) ?? "").trim()
                       }
                       onClick={() =>
-                        void handleFillMemoryKey(memKey, gapValues[memKey] ?? "")
+                        void handleFillMemoryKey(memKey, gapValues.get(memKey) ?? "")
                       }
                       size="xs"
                       type="button"
@@ -621,13 +623,17 @@ export function WorkspaceIntelligenceCanvas({
             <div className="grid gap-2 pt-1 sm:grid-cols-[1fr_2fr_auto]">
               <Input
                 className="h-8 text-xs"
-                onChange={(e) => setNewConstraintKey(e.target.value)}
+                onChange={(e) => {
+                  setNewConstraintKey(e.target.value);
+                }}
                 placeholder="Constraint key (e.g., risk-owner)"
                 value={newConstraintKey}
               />
               <Input
                 className="h-8 text-xs"
-                onChange={(e) => setNewConstraintValue(e.target.value)}
+                onChange={(e) => {
+                  setNewConstraintValue(e.target.value);
+                }}
                 placeholder="Value (e.g., Chief Risk Officer approves high-risk releases)"
                 value={newConstraintValue}
               />
@@ -672,7 +678,9 @@ export function WorkspaceIntelligenceCanvas({
 
         <div className="flex shrink-0 items-center gap-1.5">
           <Button
-            onClick={() => onSelectPrompt(layout.briefingPrompt)}
+            onClick={() => {
+              onSelectPrompt(layout.briefingPrompt);
+            }}
             size="xs"
             type="button"
             variant="outline"
@@ -701,7 +709,9 @@ export function WorkspaceIntelligenceCanvas({
           <button
             className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border bg-background px-2.5 py-1 text-[11px] text-foreground/90 transition-colors hover:border-foreground/30 hover:bg-muted/50"
             key={action.id}
-            onClick={() => onSelectPrompt(action.prompt)}
+            onClick={() => {
+              onSelectPrompt(action.prompt);
+            }}
             type="button"
           >
             {action.label}
