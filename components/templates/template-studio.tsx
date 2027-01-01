@@ -28,6 +28,7 @@ import {
   updateTemplateExperimentAction,
   updateTemplateMetadataAction,
 } from "@/app/actions/templates";
+import { AgentSpecPanel } from "@/components/templates/agent-spec-panel";
 import { Markdown } from "@/components/chat/markdown";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -77,6 +78,7 @@ import {
   slugifyTemplateName,
   type ChatTemplateVersionDto,
   type ChatTemplateWithVersionsDto,
+  type TemplateAgentSpec,
   type TemplateParameterDefinition,
   type TemplateParameterType,
   type TemplateToolCallDefinition,
@@ -308,6 +310,9 @@ export function TemplateStudio({
   const [followUpsText, setFollowUpsText] = useState(
     initialVersion?.hints?.followUps?.join("\n") ?? "",
   );
+  const [agentSpec, setAgentSpec] = useState<TemplateAgentSpec | null>(
+    initialVersion?.agentSpec ?? null,
+  );
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const [previewMode, setPreviewMode] = useState<TemplateErrorMode>("lenient");
@@ -371,6 +376,7 @@ export function TemplateStudio({
       setToolCalls([]);
       setHelpText("");
       setFollowUpsText("");
+      setAgentSpec(null);
       setSampleJson(
         JSON.stringify(buildDefaultSampleContext(viewer, []), null, 2),
       );
@@ -395,6 +401,7 @@ export function TemplateStudio({
     setToolCalls(targetVersion ? toToolCallDrafts(targetVersion.toolCalls) : []);
     setHelpText(targetVersion?.hints?.helpText ?? "");
     setFollowUpsText(targetVersion?.hints?.followUps?.join("\n") ?? "");
+    setAgentSpec(targetVersion?.agentSpec ?? null);
     setSampleJson(
       JSON.stringify(buildDefaultSampleContext(viewer, nextParams), null, 2),
     );
@@ -415,6 +422,7 @@ export function TemplateStudio({
     setToolCalls([]);
     setHelpText(preset.hints.helpText ?? "");
     setFollowUpsText(preset.hints.followUps?.join("\n") ?? "");
+    setAgentSpec(null);
     setSampleJson(
       JSON.stringify(
         {
@@ -573,6 +581,7 @@ export function TemplateStudio({
           parametersSchema: toParameterDefinitions(params),
           toolCalls: parsedTools.toolCalls,
           hints: buildHintsPayload(),
+          agentSpec,
           changelog: changelog || "Initial draft",
         });
         upsertTemplate(created);
@@ -588,6 +597,7 @@ export function TemplateStudio({
           parametersSchema: toParameterDefinitions(params),
           toolCalls: parsedTools.toolCalls,
           hints: buildHintsPayload(),
+          agentSpec,
           changelog: changelog || null,
         });
         upsertTemplate(updated);
@@ -1379,6 +1389,13 @@ export function TemplateStudio({
                 </div>
               </CollapsibleContent>
             </Collapsible>
+
+            <AgentSpecPanel
+              onChange={setAgentSpec}
+              templateId={selectedTemplate?.id ?? null}
+              value={agentSpec}
+              versionId={loadedVersionId}
+            />
 
             <div className="space-y-1">
               <label className="text-xs font-medium text-muted-foreground">

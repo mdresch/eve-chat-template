@@ -1,6 +1,7 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 import { getPublishedTemplateBySlug } from "@/lib/db/templates";
+import { evaluateContextReadiness } from "@/lib/templates/agent-loop";
 import { BUILTIN_TEMPLATE_BLOCKS } from "@/lib/templates/blocks";
 import { buildTemplateContext } from "@/lib/templates/context";
 import { renderTemplate } from "@/lib/templates/engine";
@@ -57,6 +58,13 @@ export default defineTool({
       ...(toolCallsResult.ok ? [] : toolCallsResult.diagnostics),
     ];
 
+    const agentSpec = selected.version.agentSpec ?? null;
+    const contextReadiness = agentSpec?.contextContract
+      ? evaluateContextReadiness({
+          contextContract: agentSpec.contextContract,
+        })
+      : null;
+
     return {
       slug: template.slug,
       name: template.name,
@@ -66,6 +74,11 @@ export default defineTool({
       diagnostics,
       toolCalls: toolCallsResult.resolved,
       hints: selected.version.hints,
+      agentSpec,
+      rubric: selected.version.rubric ?? null,
+      assessmentConfig: selected.version.assessmentConfig ?? null,
+      applicableStandardIds: agentSpec?.applicableStandardIds ?? [],
+      contextReadiness,
     };
   },
 });

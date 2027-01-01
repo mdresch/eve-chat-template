@@ -13,8 +13,11 @@ import {
   slugifyTemplateName,
   type ChatTemplateVersionDto,
   type ChatTemplateWithVersionsDto,
+  type TemplateAgentSpec,
+  type TemplateAssessmentConfig,
   type TemplateHintsDefinition,
   type TemplateParameterDefinition,
+  type TemplateRubricSpec,
   type TemplateToolCallDefinition,
 } from "@/lib/templates/types";
 import type { TemplateDocEntry } from "@/lib/templates/docs";
@@ -31,11 +34,14 @@ export function isTemplateSchemaMissingError(error: unknown): boolean {
     return false;
   }
   const err = error as { code?: unknown; message?: unknown; cause?: unknown };
-  if (err.code === "42P01") {
+  if (err.code === "42P01" || err.code === "42703") {
     return true;
   }
   const message = typeof err.message === "string" ? err.message : "";
-  if (/relation "(?:chat_template|chat_template_version)" does not exist/i.test(message)) {
+  if (
+    /relation "(?:chat_template|chat_template_version)" does not exist/i.test(message) ||
+    /column "(?:agent_spec|rubric|assessment_config)" does not exist/i.test(message)
+  ) {
     return true;
   }
   if (err.cause && err.cause !== error) {
@@ -54,6 +60,9 @@ function toVersionDto(row: ChatTemplateVersion): ChatTemplateVersionDto {
     parametersSchema: row.parametersSchema ?? [],
     toolCalls: row.toolCalls ?? [],
     hints: row.hints ?? null,
+    agentSpec: row.agentSpec ?? null,
+    rubric: row.rubric ?? null,
+    assessmentConfig: row.assessmentConfig ?? null,
     changelog: row.changelog ?? null,
     createdAt: row.createdAt.toISOString(),
   };
@@ -223,6 +232,9 @@ export async function createTemplate(
     readonly parametersSchema?: readonly TemplateParameterDefinition[];
     readonly toolCalls?: readonly TemplateToolCallDefinition[];
     readonly hints?: TemplateHintsDefinition | null;
+    readonly agentSpec?: TemplateAgentSpec | null;
+    readonly rubric?: TemplateRubricSpec | null;
+    readonly assessmentConfig?: TemplateAssessmentConfig | null;
     readonly changelog?: string | null;
   },
 ): Promise<ChatTemplateWithVersionsDto> {
@@ -267,6 +279,9 @@ export async function createTemplate(
       parametersSchema: [...(input.parametersSchema ?? [])],
       toolCalls: [...(input.toolCalls ?? [])],
       hints: input.hints ?? null,
+      agentSpec: input.agentSpec ?? null,
+      rubric: input.rubric ?? null,
+      assessmentConfig: input.assessmentConfig ?? null,
       changelog: input.changelog?.trim() || "Initial draft",
     })
     .returning();
@@ -339,6 +354,9 @@ export async function createTemplateVersion(
     readonly parametersSchema?: readonly TemplateParameterDefinition[];
     readonly toolCalls?: readonly TemplateToolCallDefinition[];
     readonly hints?: TemplateHintsDefinition | null;
+    readonly agentSpec?: TemplateAgentSpec | null;
+    readonly rubric?: TemplateRubricSpec | null;
+    readonly assessmentConfig?: TemplateAssessmentConfig | null;
     readonly changelog?: string | null;
   },
 ): Promise<ChatTemplateWithVersionsDto> {
@@ -370,6 +388,9 @@ export async function createTemplateVersion(
     parametersSchema: [...(input.parametersSchema ?? [])],
     toolCalls: [...(input.toolCalls ?? [])],
     hints: input.hints ?? null,
+    agentSpec: input.agentSpec ?? null,
+    rubric: input.rubric ?? null,
+    assessmentConfig: input.assessmentConfig ?? null,
     changelog: input.changelog?.trim() || null,
   });
 

@@ -37,6 +37,52 @@ const hintsSchema = z
   .nullable()
   .optional();
 
+const agentSpecSchema = z
+  .object({
+    mode: z.enum(["prompt", "template_agent"]),
+    targetArtifactKind: z.enum(["document", "sheet", "slides", "board"]),
+    contextContract: z
+      .object({
+        requiredMemoryKeys: z.array(z.string().trim().min(1)).readonly().optional(),
+        requiredFolderPaths: z.array(z.string().trim().min(1)).readonly().optional(),
+        requiredAttachmentMimes: z.array(z.string().trim().min(1)).readonly().optional(),
+        blockOnMissingRequired: z.boolean().optional(),
+      })
+      .nullable()
+      .optional(),
+    executionSpec: z.record(z.string(), z.unknown()).nullable().optional(),
+    outputContract: z.record(z.string(), z.unknown()).nullable().optional(),
+    applicableStandardIds: z.array(z.string().trim().min(1)).readonly().default([]),
+    targetMaturityLevel: z.number().int().min(1).max(5).nullable().optional(),
+    maxRefinementLoops: z.number().int().min(0).max(2).default(1),
+    maxCostUsd: z.number().positive().max(100).optional(),
+    maxTokens: z.number().int().positive().max(500_000).optional(),
+    passPolicy: z.enum(["meets_criteria", "conditional_allowed"]).optional(),
+  })
+  .nullable()
+  .optional();
+
+const rubricSchema = z
+  .object({
+    rubricVersion: z.string().trim().min(1).max(40),
+    criteria: z.array(z.string().trim().min(1)).optional(),
+    qualityThreshold: z.number().min(0).max(1).optional(),
+    evidenceThreshold: z.number().min(0).max(1).optional(),
+    completenessThreshold: z.number().min(0).max(1).optional(),
+  })
+  .nullable()
+  .optional();
+
+const assessmentConfigSchema = z
+  .object({
+    requireIsolatedCritic: z.boolean().default(true),
+    criticModelTier: z.enum(["fast", "balanced", "rigorous"]).optional(),
+    blockOnMandatoryFailure: z.boolean().default(true),
+    autoRunOnGenerate: z.boolean().default(true),
+  })
+  .nullable()
+  .optional();
+
 const createTemplateInputSchema = z.object({
   name: z.string().trim().min(1).max(120),
   slug: z.string().trim().max(120).optional(),
@@ -46,6 +92,9 @@ const createTemplateInputSchema = z.object({
   parametersSchema: z.array(parameterSchema).optional(),
   toolCalls: z.array(toolCallSchema).optional(),
   hints: hintsSchema,
+  agentSpec: agentSpecSchema,
+  rubric: rubricSchema,
+  assessmentConfig: assessmentConfigSchema,
   changelog: z.string().trim().max(300).nullable().optional(),
 });
 
@@ -63,6 +112,9 @@ const createVersionInputSchema = z.object({
   parametersSchema: z.array(parameterSchema).optional(),
   toolCalls: z.array(toolCallSchema).optional(),
   hints: hintsSchema,
+  agentSpec: agentSpecSchema,
+  rubric: rubricSchema,
+  assessmentConfig: assessmentConfigSchema,
   changelog: z.string().trim().max(300).nullable().optional(),
 });
 

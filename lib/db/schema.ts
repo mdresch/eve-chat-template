@@ -81,8 +81,13 @@ import type {
 } from "../execution/types";
 import {
   TEMPLATE_VERSION_STATUS_VALUES,
+  type TemplateAgentSpec,
+  type TemplateAgentStopReason,
+  type TemplateAssessmentConfig,
+  type TemplateContextReadiness,
   type TemplateHintsDefinition,
   type TemplateParameterDefinition,
+  type TemplateRubricSpec,
   type TemplateToolCallDefinition,
   type TemplateVersionStatus,
 } from "../templates/types";
@@ -408,6 +413,9 @@ export const chatTemplateVersion = pgTable(
       .notNull()
       .default(sql`'[]'::jsonb`),
     hints: jsonb("hints").$type<TemplateHintsDefinition | null>(),
+    agentSpec: jsonb("agent_spec").$type<TemplateAgentSpec | null>(),
+    rubric: jsonb("rubric").$type<TemplateRubricSpec | null>(),
+    assessmentConfig: jsonb("assessment_config").$type<TemplateAssessmentConfig | null>(),
     changelog: text("changelog"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
@@ -1434,6 +1442,68 @@ export const assessmentFindingOverride = pgTable(
   ],
 );
 
+export const templateAgentRun = pgTable(
+  "template_agent_run",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    workspaceId: text("workspace_id").references(() => workspace.id, {
+      onDelete: "set null",
+    }),
+    templateId: text("template_id")
+      .notNull()
+      .references(() => chatTemplate.id, { onDelete: "cascade" }),
+    templateVersionId: text("template_version_id")
+      .notNull()
+      .references(() => chatTemplateVersion.id, { onDelete: "cascade" }),
+    variant: text("variant").$type<"active" | "experiment">().notNull(),
+    jobId: text("job_id").references(() => workspaceJob.id, {
+      onDelete: "set null",
+    }),
+    contextReadiness: jsonb("context_readiness")
+      .$type<TemplateContextReadiness>()
+      .notNull(),
+    artifactId: text("artifact_id").references(() => workspaceArtifact.id, {
+      onDelete: "set null",
+    }),
+    initialVersionId: text("initial_version_id"),
+    finalVersionId: text("final_version_id"),
+    initialAssessmentId: text("initial_assessment_id").references(
+      () => assessmentRun.id,
+      { onDelete: "set null" },
+    ),
+    finalAssessmentId: text("final_assessment_id").references(
+      () => assessmentRun.id,
+      { onDelete: "set null" },
+    ),
+    refinementIterations: integer("refinement_iterations").notNull().default(0),
+    stopReason: text("stop_reason").$type<TemplateAgentStopReason | null>(),
+    totalCostUsd: numeric("total_cost_usd", { precision: 12, scale: 6 })
+      .notNull()
+      .default("0"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index("idx_template_agent_run_user_tpl_created").on(
+      table.userId,
+      table.templateId,
+      table.createdAt,
+    ),
+    index("idx_template_agent_run_version_variant").on(
+      table.templateVersionId,
+      table.variant,
+    ),
+  ],
+);
+
+export type TemplateAgentRun = typeof templateAgentRun.$inferSelect;
 export type StandardPackage = typeof standardPackage.$inferSelect;
 export type StandardControl = typeof standardControl.$inferSelect;
 export type StandardControlMapping = typeof standardControlMapping.$inferSelect;

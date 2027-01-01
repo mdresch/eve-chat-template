@@ -170,6 +170,7 @@ No duplicate infrastructure is introduced. Every component builds directly on sh
 ## Related plans in this repository
 
 - [docs/universal-workspace/README.md](../universal-workspace/README.md) — Universal Workspace architecture v2.2 (completed Phases 0a–3).
+- [docs/universal-workspace/phase-5-dynamic-intelligence-canvas.md](../universal-workspace/phase-5-dynamic-intelligence-canvas.md) — Dynamic Workspace Intelligence Canvas built from typed Frictionless UI components (`Planned` — finalize and implement after Phase 4 completes).
 - [docs/workspace-canvas/README.md](../workspace-canvas/README.md) — 6-kind canvas suite (completed Phases 1–6).
 - [docs/workspace-library/README.md](../workspace-library/README.md) — Postgres virtual filesystem and sandbox transfer (completed Phases 1–4).
 - [docs/chat-template-enhancements/README.md](../chat-template-enhancements/README.md) — templating engine, versioning, preview, and interactivity (completed Phases 1–4).
