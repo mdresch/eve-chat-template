@@ -11,6 +11,11 @@ import {
   listStandardPackages,
 } from "@/lib/db/assessments";
 import {
+  getPortfolioAssuranceMatrix,
+  isImprovementSchemaMissingError,
+  listImprovementProposals,
+} from "@/lib/db/improvement";
+import {
   isWorkspaceSchemaMissingError,
   listWorkspacesByUser,
 } from "@/lib/db/workspaces";
@@ -34,7 +39,7 @@ async function AssessmentsContent() {
   }
 
   let migrationRequired = false;
-  const [packages, assessments, recentArtifacts, workspaces] =
+  const [packages, assessments, recentArtifacts, workspaces, proposals, portfolio] =
     await Promise.all([
       listStandardPackages(viewer.id).catch((error) => {
         if (isAssessmentSchemaMissingError(error)) {
@@ -58,6 +63,19 @@ async function AssessmentsContent() {
         if (isWorkspaceSchemaMissingError(error)) return [];
         throw error;
       }),
+      listImprovementProposals(viewer.id).catch((error) => {
+        if (isImprovementSchemaMissingError(error)) return [];
+        throw error;
+      }),
+      getPortfolioAssuranceMatrix(viewer.id).catch((error) => {
+        if (
+          isAssessmentSchemaMissingError(error) ||
+          isImprovementSchemaMissingError(error)
+        ) {
+          return null;
+        }
+        throw error;
+      }),
     ]);
 
   const artifactOptions = recentArtifacts.map((a) => ({
@@ -73,6 +91,8 @@ async function AssessmentsContent() {
         initialArtifacts={artifactOptions}
         initialAssessments={assessments}
         initialPackages={packages}
+        initialPortfolio={portfolio}
+        initialProposals={proposals}
         migrationRequired={migrationRequired}
         userId={viewer.id}
         workspaces={workspaces}

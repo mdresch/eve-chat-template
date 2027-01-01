@@ -9,6 +9,7 @@ import {
   SearchIcon,
   ShieldCheckIcon,
 } from "lucide-react";
+import { AssuranceProposalsTab } from "@/components/assessment/assurance-proposals-tab";
 import {
   AssessmentScorecardDialog,
   formatOverallVerdictLabel,
@@ -25,6 +26,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import type { ImprovementProposalDto } from "@/lib/assessment/improvement-engine";
 import {
   ASSESSMENT_DIMENSIONS,
   CONFORMANCE_MODES,
@@ -45,6 +47,7 @@ import type {
   StandardPackageDetailDto,
   StandardPackageSummaryDto,
 } from "@/lib/db/assessments";
+import type { PortfolioAssuranceSummary } from "@/lib/db/improvement";
 import { cn } from "@/lib/utils";
 
 type ArtifactOption = {
@@ -62,6 +65,8 @@ export function AssessmentsConsole({
   initialArtifacts,
   initialAssessments,
   initialPackages,
+  initialPortfolio = null,
+  initialProposals = [],
   migrationRequired = false,
   userId,
   workspaces,
@@ -70,12 +75,14 @@ export function AssessmentsConsole({
   readonly initialPackages: readonly StandardPackageSummaryDto[];
   readonly initialAssessments: readonly AssessmentRunListItemDto[];
   readonly initialArtifacts: readonly ArtifactOption[];
+  readonly initialProposals?: readonly ImprovementProposalDto[];
+  readonly initialPortfolio?: PortfolioAssuranceSummary | null;
   readonly workspaces: readonly WorkspaceDto[];
   readonly migrationRequired?: boolean;
 }) {
-  const [activeTab, setActiveTab] = useState<"assessments" | "standards">(
-    "assessments",
-  );
+  const [activeTab, setActiveTab] = useState<
+    "assessments" | "standards" | "assurance"
+  >("assessments");
   const [packages, setPackages] =
     useState<readonly StandardPackageSummaryDto[]>(initialPackages);
   const [assessments, setAssessments] =
@@ -466,6 +473,18 @@ export function AssessmentsConsole({
             >
               Standards Registry ({packages.length})
             </button>
+            <button
+              className={cn(
+                "rounded px-2.5 py-1 transition-colors",
+                activeTab === "assurance"
+                  ? "bg-background font-medium text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+              onClick={() => setActiveTab("assurance")}
+              type="button"
+            >
+              Assurance &amp; Proposals ({initialProposals.length})
+            </button>
           </div>
           {activeTab === "assessments" ? (
             <Button
@@ -477,7 +496,7 @@ export function AssessmentsConsole({
               <PlusIcon className="size-3.5" />
               {composerOpen ? "Hide form" : "New assessment"}
             </Button>
-          ) : (
+          ) : activeTab === "standards" ? (
             <Button
               onClick={() => setCustomOpen((prev) => !prev)}
               size="sm"
@@ -487,7 +506,7 @@ export function AssessmentsConsole({
               <PlusIcon className="size-3.5" />
               {customOpen ? "Hide form" : "Custom policy"}
             </Button>
-          )}
+          ) : null}
         </div>
       </header>
 
@@ -806,6 +825,12 @@ export function AssessmentsConsole({
             </div>
           </section>
         </>
+      ) : activeTab === "assurance" ? (
+        <AssuranceProposalsTab
+          initialPortfolio={initialPortfolio}
+          initialProposals={initialProposals}
+          onOpenScorecard={(runId) => void openRunDetail(runId)}
+        />
       ) : (
         /* Standards Registry Tab */
         <section className="space-y-4">

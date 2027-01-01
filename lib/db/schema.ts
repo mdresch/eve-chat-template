@@ -28,6 +28,11 @@ import type {
 import type { ChunkProvenanceMetadata } from "../attachments/chunking";
 import type { AttachmentParseStatus } from "../chat/attachments";
 import type {
+  HumanSignalType,
+  ProposalStatus,
+  ProposalTargetKind,
+} from "../assessment/improvement-engine";
+import type {
   AssessmentAttestation,
   AssessmentBundleManifestEntry,
   AssessmentDimension,
@@ -1503,6 +1508,100 @@ export const templateAgentRun = pgTable(
   ],
 );
 
+export const assessmentHumanSignal = pgTable(
+  "assessment_human_signal",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    assessmentRunId: text("assessment_run_id")
+      .notNull()
+      .references(() => assessmentRun.id, { onDelete: "cascade" }),
+    templateAgentRunId: text("template_agent_run_id").references(
+      () => templateAgentRun.id,
+      { onDelete: "set null" },
+    ),
+    signalType: text("signal_type").$type<HumanSignalType>().notNull(),
+    editDistanceRatio: numeric("edit_distance_ratio", {
+      precision: 5,
+      scale: 4,
+    }),
+    overrideCount: integer("override_count").notNull().default(0),
+    citationIssueCount: integer("citation_issue_count").notNull().default(0),
+    details: jsonb("details")
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default({}),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index("idx_assessment_human_signal_user_run").on(
+      table.userId,
+      table.assessmentRunId,
+    ),
+    index("idx_assessment_human_signal_tar_type").on(
+      table.templateAgentRunId,
+      table.signalType,
+    ),
+  ],
+);
+
+export const improvementProposal = pgTable(
+  "improvement_proposal",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    workspaceId: text("workspace_id").references(() => workspace.id, {
+      onDelete: "set null",
+    }),
+    templateId: text("template_id").references(() => chatTemplate.id, {
+      onDelete: "set null",
+    }),
+    packageId: text("package_id").references(() => standardPackage.id, {
+      onDelete: "set null",
+    }),
+    targetKind: text("target_kind").$type<ProposalTargetKind>().notNull(),
+    failureBucket: text("failure_bucket").$type<FailureBucket>().notNull(),
+    title: text("title").notNull(),
+    rationale: text("rationale").notNull(),
+    evidenceRunIds: jsonb("evidence_run_ids").$type<string[]>().notNull(),
+    proposedPayload: jsonb("proposed_payload")
+      .$type<Record<string, unknown>>()
+      .notNull(),
+    status: text("status")
+      .$type<ProposalStatus>()
+      .notNull()
+      .default("pending"),
+    decidedBy: text("decided_by"),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index("idx_improvement_proposal_user_status_kind").on(
+      table.userId,
+      table.status,
+      table.targetKind,
+      table.createdAt,
+    ),
+    index("idx_improvement_proposal_template_status").on(
+      table.templateId,
+      table.status,
+    ),
+  ],
+);
+
+export type AssessmentHumanSignal = typeof assessmentHumanSignal.$inferSelect;
+export type ImprovementProposal = typeof improvementProposal.$inferSelect;
 export type TemplateAgentRun = typeof templateAgentRun.$inferSelect;
 export type StandardPackage = typeof standardPackage.$inferSelect;
 export type StandardControl = typeof standardControl.$inferSelect;
